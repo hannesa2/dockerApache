@@ -5,7 +5,9 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 umask 077
 
 fail() { echo "ERROR: $*" >&2; exit 1; }
-[[ $# == 1 && "$1" == --backup ]] || fail "Usage: sudo bash owncloud/backintime-beelink.sh --backup"
+[[ $# == 1 && ( "$1" == --backup || "$1" == --scheduled ) ]] ||
+    fail "Usage: sudo bash owncloud/backintime-beelink.sh --backup|--scheduled"
+mode="$1"
 [[ "$(id -u)" == 0 && "$(hostname -s)" == beelink ]] || fail "Run as root on beelink."
 
 for cmd in backintime docker findmnt flock curl python3 sha256sum systemctl cmp; do
@@ -73,7 +75,12 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 exec 9>/run/lock/beelink-staging-control.lock
-flock -n 9 || fail "Another production lifecycle operation is running."
+if [[ "$mode" == --scheduled ]]; then
+    echo "Waiting up to 180 seconds for the production lifecycle lock."
+    flock -w 180 9 || fail "Production lifecycle lock was not available within 180 seconds."
+else
+    flock -n 9 || fail "Another production lifecycle operation is running."
+fi
 exec 8>/run/lock/owncloud-backintime-online.lock
 flock -n 8 || fail "An online ownCloud backup is already running."
 if systemctl is-active --quiet owncloud-backintime-online.service; then
@@ -155,6 +162,12 @@ baseline="$(backintime --config "$config" --profile 1 --quiet show --last --path
     fail "An incomplete snapshot exists; inspect it before the final pass."
 echo "Using preliminary snapshot: $baseline"
 
+if [[ "$mode" == --scheduled ]]; then
+    clock="$(date +%H%M)"
+    [[ "$clock" =~ ^[0-9]{4}$ ]] || fail "Cannot determine the local backup window."
+    (( 10#$clock >= 2300 || 10#$clock < 240 )) ||
+        fail "Outside backup window 23:00-02:40; ownCloud remains online."
+fi
 echo "Enabling maintenance mode and stopping ownCloud for the entire snapshot."
 maintenance=1
 docker exec --user www-data "$web_id" occ maintenance:mode --on

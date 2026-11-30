@@ -70,10 +70,14 @@ The `owncloud-backintime-cycle.timer` runs daily at **23:00 local time**:
 * Only after online success, check space and remaining changed files again.
   More than 1 GiB of remaining changes or reaching 02:40 prevents maintenance.
 * Run the existing consistent final wrapper as a bounded systemd service.
-  It acquires the production lifecycle and mirror locks before maintenance;
-  lock contention fails safely and triggers an alert rather than stopping
-  ownCloud while waiting. The final service has a **15-minute runtime limit**
-  plus up to 180 seconds for recovery, not a guarantee of three-minute downtime.
+  It waits up to **180 seconds** for the production lifecycle lock, then
+  acquires the backup and mirror locks before maintenance. It checks the
+  02:40 deadline again immediately before enabling maintenance. Lock contention
+  or a missed deadline fails safely and triggers an alert; ownCloud stays
+  online while waiting. The final service has a **15-minute runtime limit**
+  including the lock wait, plus up to 180 seconds for recovery, not a guarantee
+  of three-minute downtime. Manual `--backup` runs still fail immediately if
+  the lifecycle lock is held.
 * Only after final success, normal application recovery and matching snapshot
   dump/capture verification is the new ID recorded as a consistent success.
 * Afterwards, `backup-dev-wordpress-beelink.sh` backs up `dev.mxtracks.info`

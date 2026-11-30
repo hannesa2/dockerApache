@@ -98,7 +98,8 @@ class ScheduleTest(unittest.TestCase):
                     patch.object(schedule, "verify", return_value={"snapshot": final}) as verify:
                 schedule.cycle()
                 self.assertEqual(phase.call_count, 2)
-                self.assertEqual(phase.call_args.args[-1], 900)
+                self.assertEqual(phase.call_args.args, (
+                    "final-auto", "backintime-beelink.sh", "--scheduled", 900))
                 verify.assert_called_once_with(final, current=True)
                 dev.assert_called_once()
             self.assertTrue((state / "verified" / (final + ".json")).is_file())

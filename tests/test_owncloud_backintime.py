@@ -26,6 +26,14 @@ elif name == "stat":
     print("0:700")
 elif name == "systemctl":
     sys.exit(3 if "owncloud-backintime-online.service" in args else 0)
+elif name == "flock":
+    if os.environ.get("TEST_FAIL") == "lock" and args[-1] == "9":
+        sys.exit(1)
+elif name == "date":
+    if args == ["+%H%M"]:
+        print(os.environ.get("TEST_CLOCK", "2301"))
+    else:
+        os.execv("/bin/date", ["/bin/date", *args])
 elif name == "curl":
     print(json.dumps({"installed": True, "maintenance": os.environ.get("TEST_UNHEALTHY") == "1"}))
 elif name == "docker":
@@ -73,7 +81,7 @@ elif name == "backintime":
 
 
 class OwncloudBackintimeTest(unittest.TestCase):
-    def run_script(self, failure=None, unhealthy=False):
+    def run_script(self, failure=None, unhealthy=False, mode="--backup", clock="2301"):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             for path in ("data", "volume/apps", "volume/config", "stage", "destination", "bin", "run"):
@@ -92,7 +100,7 @@ class OwncloudBackintimeTest(unittest.TestCase):
             fake.write_text(FAKE)
             fake.chmod(0o755)
             for command in ("id", "hostname", "findmnt", "stat", "curl", "docker",
-                            "backintime", "flock", "systemctl"):
+                            "backintime", "flock", "systemctl", "date"):
                 (root / "bin" / command).symlink_to(fake)
             source = SCRIPT.read_text()
             source = source.replace(
@@ -113,9 +121,9 @@ class OwncloudBackintimeTest(unittest.TestCase):
             script = root / "script.sh"
             script.write_text(source)
             result = subprocess.run(
-                ["bash", str(script), "--backup"], capture_output=True, text=True,
+                ["bash", str(script), mode], capture_output=True, text=True,
                 env={**os.environ, "TEST_ROOT": temp, "TEST_FAIL": failure or "",
-                     "TEST_UNHEALTHY": "1" if unhealthy else "0"})
+                     "TEST_UNHEALTHY": "1" if unhealthy else "0", "TEST_CLOCK": clock})
             events = (root / "events").read_text()
             self.assertFalse((root / "run/owncloud.lock").exists())
             self.assertFalse((root / "stopped").exists())
@@ -151,6 +159,29 @@ class OwncloudBackintimeTest(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertNotIn("maintenance:mode --on", events)
                 self.assertNotIn("docker stop", events)
+
+    def test_scheduled_lock_wait_and_manual_fail_fast(self):
+        for mode, expected in (("--scheduled", "flock -w 180 9"),
+                               ("--backup", "flock -n 9")):
+            with self.subTest(mode=mode):
+                result, events = self.run_script(mode=mode)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(expected, events)
+                result, events = self.run_script(failure="lock", mode=mode)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(expected, events)
+                self.assertNotIn("maintenance:mode --on", events)
+                self.assertNotIn("docker stop", events)
+
+    def test_scheduled_deadline_checked_before_maintenance(self):
+        for clock, allowed in (("2259", False), ("2300", True), ("0239", True),
+                               ("0240", False), ("1200", False), ("invalid", False)):
+            with self.subTest(clock=clock):
+                result, events = self.run_script(mode="--scheduled", clock=clock)
+                self.assertEqual(result.returncode == 0, allowed, result.stderr)
+                self.assertEqual("maintenance:mode --on" in events, allowed)
+                if not allowed:
+                    self.assertNotIn("docker stop", events)
 
 
 if __name__ == "__main__":

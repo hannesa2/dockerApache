@@ -297,8 +297,8 @@ def cycle():
         raise RuntimeError("More than 1 GiB changed after online phase; offline pass deferred")
     if dt.datetime.now().astimezone() >= deadline:
         raise RuntimeError("Capacity check exceeded window; no maintenance enabled")
-    # The final script acquires lifecycle locks non-blockingly before maintenance.
-    run_phase("final-auto", "backintime-beelink.sh", "--backup", 15 * 60)
+    # The final script waits briefly for the lifecycle lock and rechecks the deadline.
+    run_phase("final-auto", "backintime-beelink.sh", "--scheduled", 15 * 60)
     if dt.datetime.now().astimezone() >= deadline + dt.timedelta(minutes=18):
         raise RuntimeError("Final phase exceeded its permitted runtime")
     final = snapshots()[-1]
