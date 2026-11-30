@@ -475,14 +475,21 @@ GitLab-Zustand und Migrationen lokal sowie auf dem Standby. Er laedt keine
 Images und aendert keine Anwendungskonfiguration. Die Pruefung kann auf noch
 laufende Hintergrundmigrationen warten und bricht bei Fehlern ab.
 
-Vor der Ausfuehrung unter **GitLab Admin > CI/CD > Runners alle Runner pausieren**
-und laufende Jobs auslaufen lassen. Das Skript kontrolliert diesen Zustand,
-stoppt aber keine laufenden CI-Jobs gewaltsam. Dann denselben Aufruf freigeben:
+Den Aufruf fuer die Ausfuehrung freigeben:
 
 ```bash
 sudo python3 monitoring/update-beelink-gitlab.py \
   --versions "$TARGET_VERSION" --apply
 ```
+
+Der Updater speichert die IDs der zuvor aktiven Runner, pausiert diese und
+wartet bis zu 30 Minuten auf laufende und vorbereitete CI-Jobs. Jobs werden
+nicht gewaltsam beendet. Bereits pausierte Runner bleiben pausiert. Waehrend
+des Updates Runner weder registrieren, loeschen noch manuell umschalten.
+Bei Fehler oder Timeout bleiben die Runner normalerweise pausiert; der
+Pending-Marker enthaelt `active_runner_ids` und `phase` fuer die manuelle
+Wiederherstellung. Bei Fehler in Phase `restore-runners` koennen Runner bereits
+wieder aktiv sein; ihren Zustand vor jedem Eingriff pruefen.
 
 Falls GitLab und Runner unterschiedliche Patch-Releases haben, die
 verfuegbare Runner-Version explizit mit `--runner-versions` angeben. Sie muss
@@ -511,8 +518,8 @@ Hintergrundmigrationen sowie GitLab-/Secrets-Pruefungen muessen erfolgreich
 sein, bevor der naechste Schritt beginnt. Eine Migrationspruefung wartet
 hoechstens eine Stunde, die Readiness-Pruefung etwa 20 Minuten.
 Zum Schluss startet und verifiziert es den Runner und fuehrt den normalen
-GitLab-Mirror-Backup/Restore-Lauf aus. **Die Runner bleiben in GitLab pausiert**:
-anschliessend wieder freigeben und einen echten CI-Testjob ausfuehren.
+GitLab-Mirror-Backup/Restore-Lauf aus. Danach werden nur die zuvor aktiven
+Runner wieder aktiviert. Anschliessend einen echten CI-Testjob ausfuehren.
 
 Backups werden nicht automatisch geloescht:
 
@@ -528,6 +535,8 @@ Das Fortschritts-/Fehlerprotokoll liegt
 auf beelink unter `<UTC-Zeit>/update.log`; nach vollstaendigem Erfolg liegt
 dort auch `completed.json`. Der abschliessende Mirror-Lauf verwendet den
 vorhandenen Backup-Empfaenger und dessen normale Ausgabe.
+Der Mirror enthaelt zunaechst den zum Backup-Zeitpunkt pausierten Runner-Zustand;
+die Runner-Freigabe erfolgt nur auf der aktiven Produktionsinstanz.
 Die beelink-Jobs geben ihre Fortschrittsmeldungen waehrend des Laufs im
 systemd-Journal aus; die Mail enthaelt weiterhin das Ende der Ausgabe.
 

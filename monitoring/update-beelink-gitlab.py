@@ -31,6 +31,7 @@ MIRROR_BACKUP_ROOT = "/gitlab-backup-archives/.sync"
 VERSION_FILE = "/opt/gitlab/embedded/service/gitlab-rails/VERSION"
 LOG = None
 AWAKE_GUARD = None
+CI_DRAIN_TIMEOUT = 30 * 60
 
 
 def log(message):
@@ -495,26 +496,100 @@ def preflight(jobs, args):
     return current
 
 
-def require_paused_ci():
-    execute(CONTAINER, "gitlab-rails", "runner", """
-abort('Pause ALL runners in GitLab before updating') if Ci::Runner.active.exists?
-abort('Wait for running CI jobs to finish') if Ci::Build.where(status: %w[running preparing]).exists?
-puts 'All runners paused; no running CI jobs'
+def ci_query(source, timeout=3600):
+    output = execute(CONTAINER, "gitlab-rails", "runner", source, timeout=timeout)
+    lines = [line.removeprefix("UPDATE_CI_RESULT=") for line in output.splitlines()
+             if line.startswith("UPDATE_CI_RESULT=")]
+    if len(lines) != 1:
+        raise RuntimeError("Unexpected GitLab CI query result")
+    return json.loads(lines[0])
+
+
+def active_runner_ids():
+    ids = ci_query('puts "UPDATE_CI_RESULT=#{Ci::Runner.active.order(:id).pluck(:id).to_json}"')
+    if (not isinstance(ids, list) or any(type(value) is not int or value <= 0 for value in ids)
+            or ids != sorted(set(ids))):
+        raise RuntimeError("Invalid active runner snapshot")
+    return ids
+
+
+def pause_runners(ids):
+    expected = json.dumps(ids)
+    result = ci_query(f"""
+expected = {expected}
+Ci::Runner.transaction do
+  runners = Ci::Runner.order(:id).lock.to_a
+  abort('Runner state changed while preparing update') unless runners.select(&:active?).map(&:id) == expected
+  runners.select(&:active?).each {{ |runner| runner.update!(active: false) }}
+end
+puts "UPDATE_CI_RESULT=true"
 """)
+    if result is not True:
+        raise RuntimeError("GitLab did not confirm runner pause")
+
+
+def wait_for_ci(timeout=CI_DRAIN_TIMEOUT):
+    deadline = time.monotonic() + timeout
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError("Timed out waiting for CI jobs; runners remain paused")
+        status = ci_query("""
+puts "UPDATE_CI_RESULT=#{{
+  active: Ci::Runner.active.exists?,
+  running: Ci::Build.where(status: %w[running preparing]).count
+}.to_json}"
+""", timeout=min(remaining, 120))
+        if (not isinstance(status, dict) or type(status.get("active")) is not bool
+                or type(status.get("running")) is not int or status["running"] < 0):
+            raise RuntimeError("Invalid GitLab CI status")
+        if status["active"]:
+            raise RuntimeError("A runner was activated during the update; stop and inspect CI")
+        if status["running"] == 0:
+            log("All runners paused; no running CI jobs.")
+            return
+        log(f"Waiting for {status['running']} running or preparing CI jobs.")
+        time.sleep(min(15, max(0, deadline - time.monotonic())))
+
+
+def restore_runners(ids):
+    expected = json.dumps(ids)
+    result = ci_query(f"""
+expected = {expected}
+Ci::Runner.transaction do
+  runners = Ci::Runner.order(:id).lock.to_a
+  abort('Runner state changed during update') if runners.any?(&:active?)
+  selected = runners.select {{ |runner| expected.include?(runner.id) }}
+  abort('A previously active runner is missing') unless selected.map(&:id) == expected
+  selected.each {{ |runner| runner.update!(active: true) }}
+end
+puts "UPDATE_CI_RESULT=true"
+""")
+    if result is not True:
+        raise RuntimeError("GitLab did not confirm runner restoration")
 
 
 def update(jobs, args, current):
     global LOG
-    require_paused_ci()
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     directory = BACKUPS / run_id
     directory.mkdir(mode=0o700, parents=True, exist_ok=False)
     with (directory / "update.log").open("x") as logfile:
         LOG = logfile
         try:
-            write_json(PENDING, {"run_id": run_id, "from": current,
-                                 "targets": args.versions, "runners": args.runner_versions,
-                                 "backups": str(directory)})
+            state = {"run_id": run_id, "from": current,
+                     "targets": args.versions, "runners": args.runner_versions,
+                     "backups": str(directory), "phase": "snapshot"}
+            write_json(PENDING, state)
+            active_ids = active_runner_ids()
+            state.update(active_runner_ids=active_ids, phase="pause")
+            write_json(PENDING, state)
+            pause_runners(active_ids)
+            state["phase"] = "drain"
+            write_json(PENDING, state)
+            wait_for_ci()
+            state["phase"] = "update"
+            write_json(PENDING, state)
             remote(jobs, "acquire", current, run_id)
             # Keep both the pending marker and the standby lock on any failure.
             command("systemctl", "stop", "beelink-docker-runner.service")
@@ -547,13 +622,18 @@ def update(jobs, args, current):
             jobs.gitlab()
             if AWAKE_GUARD is not None:
                 AWAKE_GUARD.check()
+            state["phase"] = "restore-runners"
+            write_json(PENDING, state)
+            restore_runners(active_ids)
+            state["phase"] = "completed"
+            write_json(PENDING, state)
             PENDING.rename(directory / "completed.json")
-            log("Update and standby sync completed. Runners remain paused in GitLab; "
-                "run a CI smoke test after unpausing them.")
+            log("Update and standby sync completed. Previously active runners restored; "
+                "run a CI smoke test.")
         except BaseException:
             log("ERROR: Update incomplete. No automatic rollback. Inspect " + str(PENDING) +
                 " and " + str(directory) + "; standby lock may remain. "
-                "Keep CI paused until recovery is complete.")
+                "Runner restoration may be incomplete; inspect CI before recovery.")
             raise
         finally:
             LOG = None
@@ -601,7 +681,7 @@ def main():
             current = preflight(jobs, args)
             log("GitLab + Runner + mac2016: " + " -> ".join([current, *args.versions]))
             log("Check only: no images pulled or configuration changed. "
-                "Pause all GitLab runners, then repeat with --apply.")
+                "Repeat with --apply to pause runners, drain CI and update.")
 
 
 if __name__ == "__main__":

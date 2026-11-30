@@ -415,9 +415,10 @@ class GitlabUpdateTest(unittest.TestCase):
                             ("PENDING", root / "backups/update-in-progress.json")):
             stack.enter_context(patch.object(UPDATE, name, value))
         mocks = {}
-        for name in ("require_paused_ci", "command", "remote", "backup", "check_gitlab",
-                     "dc", "wait_runner"):
+        for name in ("active_runner_ids", "pause_runners", "wait_for_ci", "restore_runners",
+                     "command", "remote", "backup", "check_gitlab", "dc", "wait_runner"):
             mocks[name] = stack.enter_context(patch.object(UPDATE, name))
+        mocks["active_runner_ids"].return_value = [1, 3]
         mocks["backup"].side_effect = lambda container, path: path.mkdir()
         stack.enter_context(patch.object(UPDATE, "log"))
         jobs = SimpleNamespace(guard=Mock(), gitlab=Mock())
@@ -441,6 +442,12 @@ class GitlabUpdateTest(unittest.TestCase):
                              ["acquire", "pull", "save-config", "update",
                               "pull", "save-config", "update", "release"])
             jobs.gitlab.assert_called_once_with()
+            mocks["pause_runners"].assert_called_once_with([1, 3])
+            mocks["wait_for_ci"].assert_called_once_with()
+            mocks["restore_runners"].assert_called_once_with([1, 3])
+            report = json.loads(next(root.glob("backups/*/completed.json")).read_text())
+            self.assertEqual(report["active_runner_ids"], [1, 3])
+            self.assertEqual(report["phase"], "completed")
             mocks["wait_runner"].assert_called_once_with("19.5.5")
             self.assertEqual(mocks["backup"].call_count, 2)
             for call in mocks["dc"].call_args_list:
@@ -457,30 +464,87 @@ class GitlabUpdateTest(unittest.TestCase):
                     UPDATE.update(jobs, args, "19.5.3")
                 self.assertTrue(UPDATE.PENDING.exists())
                 jobs.gitlab.assert_not_called()
+                mocks["restore_runners"].assert_not_called()
                 self.assertFalse(any(call.args[:2] == ("systemctl", "start")
                                      for call in mocks["command"].call_args_list))
                 self.assertFalse(any(call.args[1] == "release"
                                      for call in mocks["remote"].call_args_list))
 
-    def test_unpaused_ci_fails_before_creating_update_state(self):
+    def test_ci_drain_timeout_leaves_snapshot_and_no_update(self):
         with tempfile.TemporaryDirectory() as temporary:
             _, _, mocks, jobs, args = self.fixture(temporary)
-            mocks["require_paused_ci"].side_effect = RuntimeError("Pause ALL runners")
-            with self.assertRaisesRegex(RuntimeError, "Pause ALL"):
+            mocks["wait_for_ci"].side_effect = RuntimeError("CI timeout")
+            with self.assertRaisesRegex(RuntimeError, "CI timeout"):
                 UPDATE.update(jobs, args, "19.5.3")
-            self.assertFalse(UPDATE.BACKUPS.exists())
+            state = json.loads(UPDATE.PENDING.read_text())
+            self.assertEqual(state["active_runner_ids"], [1, 3])
+            self.assertEqual(state["phase"], "drain")
+            mocks["restore_runners"].assert_not_called()
             mocks["remote"].assert_not_called()
             mocks["command"].assert_not_called()
 
-    def test_ci_guard_checks_active_runners_and_in_progress_builds(self):
-        with patch.object(UPDATE, "execute") as execute:
-            UPDATE.require_paused_ci()
-        container, executable, command, source = execute.call_args.args
-        self.assertEqual((container, executable, command),
-                         (UPDATE.CONTAINER, "gitlab-rails", "runner"))
-        self.assertIn("Ci::Runner.active.exists?", source)
-        self.assertIn("Ci::Build.where(status: %w[running preparing]).exists?", source)
-        self.assertNotIn("where(paused:", source)
+    def test_runner_snapshot_is_persisted_before_pause(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            _, _, mocks, jobs, args = self.fixture(temporary)
+            def pause(ids):
+                state = json.loads(UPDATE.PENDING.read_text())
+                self.assertEqual(state["active_runner_ids"], ids)
+                self.assertEqual(state["phase"], "pause")
+                raise RuntimeError("pause failed")
+            mocks["pause_runners"].side_effect = pause
+            with self.assertRaisesRegex(RuntimeError, "pause failed"):
+                UPDATE.update(jobs, args, "19.5.3")
+            mocks["restore_runners"].assert_not_called()
+            mocks["remote"].assert_not_called()
+
+    def test_runners_restored_only_after_standby_sync(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            _, _, mocks, jobs, args = self.fixture(temporary)
+            def restore(ids):
+                jobs.gitlab.assert_called_once_with()
+                state = json.loads(UPDATE.PENDING.read_text())
+                self.assertEqual(state["phase"], "restore-runners")
+                self.assertEqual(state["active_runner_ids"], ids)
+            mocks["restore_runners"].side_effect = restore
+            UPDATE.update(jobs, args, "19.5.3")
+
+    def test_ci_drain_waits_and_detects_runner_activation(self):
+        with patch.object(UPDATE, "ci_query", side_effect=[
+                {"active": False, "running": 2}, {"active": False, "running": 0}]), \
+                patch.object(UPDATE.time, "sleep") as sleep:
+            UPDATE.wait_for_ci()
+            sleep.assert_called_once()
+        with patch.object(UPDATE, "ci_query", return_value={"active": True, "running": 0}):
+            with self.assertRaisesRegex(RuntimeError, "activated"):
+                UPDATE.wait_for_ci()
+
+    def test_ci_drain_timeout_and_invalid_status_fail_closed(self):
+        with patch.object(UPDATE.time, "monotonic", side_effect=[0, 1800]):
+            with self.assertRaisesRegex(RuntimeError, "Timed out"):
+                UPDATE.wait_for_ci()
+        with patch.object(UPDATE, "ci_query", return_value={"active": False, "running": True}):
+            with self.assertRaisesRegex(RuntimeError, "Invalid"):
+                UPDATE.wait_for_ci()
+
+    def test_ci_pause_and_restore_are_transactional_and_preserve_ids(self):
+        with patch.object(UPDATE, "ci_query", return_value=True) as query:
+            UPDATE.pause_runners([1, 3])
+            pause = query.call_args.args[0]
+            UPDATE.restore_runners([1, 3])
+            restore = query.call_args.args[0]
+        for source in (pause, restore):
+            self.assertIn("expected = [1, 3]", source)
+            self.assertIn("Ci::Runner.transaction", source)
+            self.assertIn(".lock.to_a", source)
+        self.assertIn("runner.update!(active: false)", pause)
+        self.assertIn("runner.update!(active: true)", restore)
+        self.assertIn("previously active runner is missing", restore)
+
+    def test_ci_active_snapshot_rejects_bad_ids(self):
+        for value in ([1, 1], [True], [-1], [2, 1], "bad"):
+            with self.subTest(value=value), patch.object(UPDATE, "ci_query", return_value=value):
+                with self.assertRaisesRegex(RuntimeError, "Invalid"):
+                    UPDATE.active_runner_ids()
 
     def test_wait_runner_waits_for_matching_running_container(self):
         with patch.object(UPDATE, "command", side_effect=[
@@ -531,6 +595,16 @@ class GitlabUpdateTest(unittest.TestCase):
                 UPDATE.update(jobs, args, "19.5.3")
             self.assertTrue(UPDATE.PENDING.exists())
             self.assertEqual(list(root.glob("backups/*/completed.json")), [])
+            self.assertEqual(json.loads(UPDATE.PENDING.read_text())["phase"], "update")
+
+    def test_failed_runner_restore_leaves_recovery_state(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            _, _, mocks, jobs, args = self.fixture(temporary)
+            mocks["restore_runners"].side_effect = RuntimeError("restore failed")
+            with self.assertRaisesRegex(RuntimeError, "restore failed"):
+                UPDATE.update(jobs, args, "19.5.3")
+            jobs.gitlab.assert_called_once_with()
+            self.assertEqual(json.loads(UPDATE.PENDING.read_text())["phase"], "restore-runners")
 
     def test_runner_patch_override_is_used_for_pull_and_persistent_configuration(self):
         with tempfile.TemporaryDirectory() as temporary:
