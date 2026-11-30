@@ -418,6 +418,16 @@ die produktiven Runtime-Dateien, nicht die frueheren Migrationsskripte:
 
 Direkt auf beelink im aktuellen Repository-Checkout ausfuehren. mac2016 muss
 eingeschaltet und ueber die vorhandenen SSH-Schluessel erreichbar sein.
+Bei `--apply` haelt der Updater ueber eine separate SSH-Verbindung auf mac2016
+eine Amphetamine-Sitzung mit geschlossenem Display aktiv, bis das Update und
+der Mirror-Lauf abgeschlossen sind. Eine bereits aktive Sitzung bleibt
+unveraendert und muss bereits den Closed-Display-Modus aktiviert haben; eine
+vom Updater gestartete Sitzung wird auch bei Fehlern und Ctrl-C beendet.
+Amphetamine muss in der angemeldeten macOS-GUI verfuegbar und fuer AppleScript
+freigegeben sein. Der Updater kann einen schlafenden Mac nicht aufwecken. Bei
+Netzwerkausfall, Stromausfall oder erzwungenem Prozessabbruch ist die
+Freigabe nicht garantiert: Amphetamine und den Update-Zustand dann manuell
+pruefen. Eine Sitzung waehrend des Updates nicht manuell ersetzen.
 Beide GitLab-Instanzen muessen anfangs dieselbe CE-Version verwenden.
 Der Standby muss mit der oben genannten Compose-Datei und optional der
 danebenliegenden `docker-compose.override.yml` laufen; andere Compose-Dateien

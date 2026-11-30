@@ -13,6 +13,7 @@ GROUPS = {
     "beelink-jobs": {
         "beelink-jobs.py": "monitoring/beelink-jobs.py",
         "send-health-mail.py": "monitoring/send-health-mail.py",
+        "suggest-beelink-gitlab-versions.py": "monitoring/suggest-beelink-gitlab-versions.py",
         "postgresql-backup.sh": "monitoring/postgresql-backup.sh",
         "sync-matomo.py": "monitoring/sync-matomo.py",
         "owncloud/sync-beelink.sh": "owncloud/sync-beelink.sh",

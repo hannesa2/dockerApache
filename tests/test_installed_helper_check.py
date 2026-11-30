@@ -14,6 +14,13 @@ CHECK = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(CHECK)
 
 
+class InstalledHelperMappingTest(unittest.TestCase):
+    def test_gitlab_version_checker_has_repository_mapping(self):
+        self.assertEqual(
+            CHECK.GROUPS["beelink-jobs"]["suggest-beelink-gitlab-versions.py"],
+            "monitoring/suggest-beelink-gitlab-versions.py")
+
+
 class InstalledHelperCheckTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

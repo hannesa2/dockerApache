@@ -1,5 +1,6 @@
 import contextlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import shutil
@@ -19,6 +20,88 @@ SPEC.loader.exec_module(UPDATE)
 
 
 class GitlabUpdateTest(unittest.TestCase):
+    def test_keep_awake_starts_and_releases_only_its_own_session(self):
+        stdin = SimpleNamespace(buffer=io.BytesIO(b""))
+        with patch.object(UPDATE.socket, "gethostname", return_value="mac2016"), \
+                patch.object(UPDATE.signal, "signal"), \
+                patch.object(UPDATE.sys, "stdin", stdin), \
+                patch.object(UPDATE, "amphetamine",
+                             side_effect=["false", "", "true", "true", ""]) as apple, \
+                patch("sys.stdout", new_callable=io.StringIO) as stdout:
+            UPDATE.keep_awake_worker()
+        self.assertIn("READY started", stdout.getvalue())
+        self.assertIn("STOPPED", stdout.getvalue())
+        self.assertIn("end session", apple.call_args_list[-1].args[0])
+
+    def test_keep_awake_leaves_existing_session_untouched(self):
+        stdin = SimpleNamespace(buffer=io.BytesIO(b""))
+        with patch.object(UPDATE.socket, "gethostname", return_value="mac2016"), \
+                patch.object(UPDATE.signal, "signal"), \
+                patch.object(UPDATE.sys, "stdin", stdin), \
+                patch.object(UPDATE, "amphetamine",
+                             side_effect=["true", "true", "true"]) as apple, \
+                patch("sys.stdout", new_callable=io.StringIO) as stdout:
+            UPDATE.keep_awake_worker()
+        self.assertEqual(stdout.getvalue(), "READY existing\n")
+        self.assertEqual(apple.call_count, 3)
+
+    def test_keep_awake_cleans_up_if_session_verification_fails(self):
+        with patch.object(UPDATE.socket, "gethostname", return_value="mac2016"), \
+                patch.object(UPDATE.signal, "signal"), \
+                patch.object(UPDATE, "amphetamine",
+                             side_effect=["false", "", "false", "true", ""]) as apple:
+            with self.assertRaisesRegex(RuntimeError, "closed display mode"):
+                UPDATE.keep_awake_worker()
+        self.assertIn("end session", apple.call_args_list[-1].args[0])
+
+    def test_keep_awake_refuses_existing_session_without_closed_display(self):
+        with patch.object(UPDATE.socket, "gethostname", return_value="mac2016"), \
+                patch.object(UPDATE.signal, "signal"), \
+                patch.object(UPDATE, "amphetamine",
+                             side_effect=["true", "false", "true"]) as apple:
+            with self.assertRaisesRegex(RuntimeError, "closed display mode"):
+                UPDATE.keep_awake_worker()
+        self.assertEqual(apple.call_count, 3)
+
+    def test_keep_awake_releases_session_on_connection_error(self):
+        broken_input = Mock()
+        broken_input.read.side_effect = InterruptedError("connection lost")
+        with patch.object(UPDATE.socket, "gethostname", return_value="mac2016"), \
+                patch.object(UPDATE.signal, "signal"), \
+                patch.object(UPDATE.sys, "stdin", SimpleNamespace(buffer=broken_input)), \
+                patch.object(UPDATE, "amphetamine",
+                             side_effect=["false", "", "true", "true", ""]) as apple:
+            with self.assertRaisesRegex(InterruptedError, "connection lost"):
+                UPDATE.keep_awake_worker()
+        self.assertIn("end session", apple.call_args_list[-1].args[0])
+
+    def test_apply_releases_guard_when_preflight_fails(self):
+        guard = Mock()
+        manager = Mock()
+        manager.__enter__ = Mock(return_value=guard)
+        manager.__exit__ = Mock(return_value=False)
+        with patch.object(sys, "argv", ["update", "--versions", "19.5.4", "--apply"]), \
+                patch.object(UPDATE, "Path"), \
+                patch.object(UPDATE.fcntl, "flock"), \
+                patch.object(UPDATE.os, "getuid", return_value=0), \
+                patch.object(UPDATE.socket, "gethostname", return_value="beelink"), \
+                patch.object(UPDATE, "load_jobs"), \
+                patch.object(UPDATE, "KeepAwake", return_value=manager), \
+                patch.object(UPDATE, "preflight", side_effect=RuntimeError("failed")), \
+                patch.object(UPDATE, "update") as update:
+            with self.assertRaisesRegex(RuntimeError, "failed"):
+                UPDATE.main()
+            manager.__exit__.assert_called_once()
+            update.assert_not_called()
+            self.assertIsNone(UPDATE.AWAKE_GUARD)
+
+    def test_keep_awake_connection_failure_is_not_ignored(self):
+        guard = UPDATE.KeepAwake(SimpleNamespace())
+        guard.process = Mock()
+        guard.process.poll.return_value = 255
+        with self.assertRaisesRegex(RuntimeError, "ended unexpectedly"):
+            guard.check()
+
     def test_exact_versions_only(self):
         for value in ("latest", "19.5", "19.5.4-ce.0", "19.5.4;id", "../19.5.4"):
             with self.subTest(value=value), self.assertRaises(ValueError):

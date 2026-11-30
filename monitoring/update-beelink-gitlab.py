@@ -9,8 +9,10 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import shlex
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -28,6 +30,7 @@ MIRROR_LOCK = Path("/Users/hannes/.local/state/gitlab-mac-sync/lock")
 MIRROR_BACKUP_ROOT = "/gitlab-backup-archives/.sync"
 VERSION_FILE = "/opt/gitlab/embedded/service/gitlab-rails/VERSION"
 LOG = None
+AWAKE_GUARD = None
 
 
 def log(message):
@@ -39,6 +42,8 @@ def log(message):
 
 
 def command(*args, timeout=3600, input=None, stdout=None):
+    if AWAKE_GUARD is not None:
+        AWAKE_GUARD.check()
     log("+ " + shlex.join(str(arg) for arg in args))
     try:
         result = subprocess.run(
@@ -196,6 +201,102 @@ def load_jobs():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def amphetamine(script):
+    result = subprocess.run(["/usr/bin/osascript", "-e", script],
+                            text=True, capture_output=True, timeout=90)
+    if result.returncode:
+        raise RuntimeError("Amphetamine AppleScript failed: " + result.stderr.strip())
+    return result.stdout.strip()
+
+
+def keep_awake_worker():
+    if socket.gethostname().split(".")[0].lower() != "mac2016":
+        raise RuntimeError("Keep-awake worker must run on mac2016")
+
+    def interrupted(signum, frame):
+        raise InterruptedError("Keep-awake connection interrupted")
+
+    signal.signal(signal.SIGHUP, interrupted)
+    signal.signal(signal.SIGTERM, interrupted)
+    started = False
+    try:
+        active = amphetamine('tell application "Amphetamine" to return session is active')
+        if active not in ("true", "false"):
+            raise RuntimeError("Could not determine Amphetamine session state")
+        if active == "false":
+            started = True
+            amphetamine('''tell application "Amphetamine"
+    start new session with options {duration:0, interval:0, displaySleepAllowed:true}
+    enable closed display mode
+end tell''')
+        closed = amphetamine('tell application "Amphetamine" to return closed display mode enabled')
+        active = amphetamine('tell application "Amphetamine" to return session is active')
+        if active != "true" or closed != "true":
+            raise RuntimeError("Amphetamine must have an active session with closed display mode")
+        print("READY " + ("started" if started else "existing"), flush=True)
+        sys.stdin.buffer.read(1)
+    finally:
+        if started:
+            amphetamine('tell application "Amphetamine" to end session')
+            print("STOPPED", flush=True)
+
+
+class KeepAwake:
+    def __init__(self, jobs):
+        self.jobs = jobs
+        self.process = None
+
+    def __enter__(self):
+        source = Path(__file__).read_text()
+        remote_command = "/usr/bin/python3 -u -c " + shlex.quote(source) + " --keep-awake-worker"
+        self.process = subprocess.Popen(
+            ["ssh", "-T", *self.jobs.SSH_OPTIONS, self.jobs.MIRROR, remote_command],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+        try:
+            ready, _, _ = select.select([self.process.stdout], [], [], 120)
+            if not ready:
+                raise RuntimeError("Timed out starting mac2016 Amphetamine session")
+            message = self.process.stdout.readline().strip()
+            if message not in ("READY started", "READY existing"):
+                raise RuntimeError("mac2016 Amphetamine guard failed to start: " + message)
+            self.started = message == "READY started"
+            self.check()
+            log("mac2016 Amphetamine guard active (" +
+                ("new session" if self.started else "existing session preserved") + ").")
+            return self
+        except BaseException:
+            self.close()
+            raise
+
+    def check(self):
+        if self.process.poll() is not None:
+            raise RuntimeError("mac2016 keep-awake connection ended unexpectedly; "
+                               "inspect Amphetamine and update state")
+
+    def close(self):
+        if self.process is None:
+            return
+        self.process.stdin.close()
+        try:
+            result = self.process.wait(timeout=120)
+        except subprocess.TimeoutExpired:
+            self.process.terminate()
+            self.process.wait(timeout=15)
+            raise RuntimeError("Timed out releasing mac2016 Amphetamine guard; "
+                               "check its session manually")
+        output = self.process.stdout.read().strip()
+        self.process.stdout.close()
+        if result != 0:
+            raise RuntimeError("Could not release mac2016 Amphetamine guard "
+                               f"(SSH exit {result}); check its session manually")
+        if getattr(self, "started", False) and output != "STOPPED":
+            raise RuntimeError("mac2016 Amphetamine cleanup was not confirmed")
+        log("mac2016 Amphetamine guard released.")
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        self.close()
 
 
 def remote(jobs, action, target, run_id):
@@ -444,6 +545,8 @@ def update(jobs, args, current):
             remote(jobs, "release", current, run_id)
             # The normal receiver must own the mirror lock during this restore.
             jobs.gitlab()
+            if AWAKE_GUARD is not None:
+                AWAKE_GUARD.check()
             PENDING.rename(directory / "completed.json")
             log("Update and standby sync completed. Runners remain paused in GitLab; "
                 "run a CI smoke test after unpausing them.")
@@ -457,8 +560,12 @@ def update(jobs, args, current):
 
 
 def main():
+    global AWAKE_GUARD
     os.umask(0o077)
     os.environ.update(LC_ALL="C", LANG="C")
+    if len(sys.argv) == 2 and sys.argv[1] == "--keep-awake-worker":
+        keep_awake_worker()
+        return
     if len(sys.argv) == 5 and sys.argv[1] == "--mirror-worker":
         mirror_worker(*sys.argv[2:])
         return
@@ -479,11 +586,20 @@ def main():
     jobs = load_jobs()
     with Path("/run/lock/beelink-staging-control.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        current = preflight(jobs, args)
-        log("GitLab + Runner + mac2016: " + " -> ".join([current, *args.versions]))
         if args.apply:
-            update(jobs, args, current)
+            if os.getuid() != 0 or socket.gethostname().split(".")[0].lower() != "beelink":
+                raise RuntimeError("Run as root directly on beelink")
+            with KeepAwake(jobs) as guard:
+                AWAKE_GUARD = guard
+                try:
+                    current = preflight(jobs, args)
+                    log("GitLab + Runner + mac2016: " + " -> ".join([current, *args.versions]))
+                    update(jobs, args, current)
+                finally:
+                    AWAKE_GUARD = None
         else:
+            current = preflight(jobs, args)
+            log("GitLab + Runner + mac2016: " + " -> ".join([current, *args.versions]))
             log("Check only: no images pulled or configuration changed. "
                 "Pause all GitLab runners, then repeat with --apply.")
 
