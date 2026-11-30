@@ -25,10 +25,11 @@ class BeelinkJobsTest(unittest.TestCase):
 
     def test_schedules_preserve_source_times_and_disable_catchup(self):
         definitions = JOBS.units()
-        self.assertEqual(len(definitions), 16)
+        self.assertEqual(len(definitions), 18)
         expected = {"postgresql": "19:15:00", "apache": "03:05:00",
                     "gitlab": "03:15:00", "owncloud": "04:00:00",
-                    "mxserver": "04:30:00", "matomo": "04:45:00", "monitor": "*:00:00"}
+                    "gitlab-update-check": "02:50:00", "mxserver": "04:30:00",
+                    "matomo": "04:45:00", "monitor": "*:00:00"}
         for job, time in expected.items():
             service = definitions[f"beelink-job-{job}.service"]
             timer = definitions[f"beelink-job-{job}.timer"]
@@ -159,6 +160,25 @@ class BeelinkJobsTest(unittest.TestCase):
             self.assertEqual(report["result"], "SUCCESS")
             self.assertEqual((Path(temporary) / "postgresql.json").stat().st_mode & 0o777, 0o644)
             self.assertEqual(Path(temporary).stat().st_mode & 0o777, 0o755)
+
+    def test_gitlab_update_check_mails_only_when_update_is_recommended(self):
+        with tempfile.TemporaryDirectory() as temporary, \
+                patch.object(JOBS, "STATE", Path(temporary)), \
+                patch.object(JOBS.subprocess, "Popen",
+                             side_effect=lambda *args, **kwargs: self.job_process(
+                                 output="Update recommended: no\n")), \
+                patch.object(JOBS, "run") as mail:
+            JOBS.notified_run("gitlab-update-check")
+            mail.assert_not_called()
+        with tempfile.TemporaryDirectory() as temporary, \
+                patch.object(JOBS, "STATE", Path(temporary)), \
+                patch.object(JOBS.subprocess, "Popen",
+                             side_effect=lambda *args, **kwargs: self.job_process(
+                                 output="Update recommended: yes\nUpdate command:\n...")), \
+                patch.object(JOBS, "run") as mail:
+            JOBS.notified_run("gitlab-update-check")
+            mail.assert_called_once()
+            self.assertEqual(mail.call_args.args[2], "[beelink] Update recommended: GitLab")
 
     def test_unreadable_status_directory_is_not_reported_as_pending(self):
         with patch.object(JOBS.os, "access", return_value=False), \

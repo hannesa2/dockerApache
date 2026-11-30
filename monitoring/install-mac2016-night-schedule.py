@@ -13,6 +13,10 @@ import tempfile
 ROOT = Path(__file__).resolve().parent
 UNIT_DIR = Path("/etc/systemd/system")
 INSTALLED_JOBS = Path("/usr/local/libexec/beelink-jobs")
+GITLAB_UPDATE_UNITS = (
+    "beelink-job-gitlab-update-check.service",
+    "beelink-job-gitlab-update-check.timer",
+)
 
 
 def load(name, filename):
@@ -122,14 +126,22 @@ def install():
         path = UNIT_DIR / name
         if path.is_symlink() or not path.is_file() or path.read_text() not in (old, expected):
             raise RuntimeError("Existing timer differs; inspect before updating: " + name)
-    for name in ("beelink-job-mac2016-sleep.service", "beelink-job-mac2016-sleep.timer"):
+    managed_job_units = (
+        *GITLAB_UPDATE_UNITS,
+        "beelink-job-mac2016-sleep.service",
+        "beelink-job-mac2016-sleep.timer",
+    )
+    for name in managed_job_units:
         path = UNIT_DIR / name
         if path.is_symlink() or path.exists() and path.read_text() != definitions[name]:
-            raise RuntimeError("Existing sleep unit differs; inspect before replacing: " + name)
+            raise RuntimeError("Existing scheduled job unit differs; inspect before replacing: "
+                               + name)
 
     ensure_private_directory(INSTALLED_JOBS)
     ensure_private_directory(backup.INSTALLED)
     install_copy(ROOT / "beelink-jobs.py", INSTALLED_JOBS / "beelink-jobs.py")
+    install_copy(ROOT / "suggest-beelink-gitlab-versions.py",
+                 INSTALLED_JOBS / "suggest-beelink-gitlab-versions.py")
     install_copy(ROOT / "beelink-jobs.py", Path("/usr/local/bin/beelink-job-status"), 0o755)
     install_copy(ROOT / "renew-beelink-certificates.py",
                  renewal.INSTALLED)
@@ -137,15 +149,14 @@ def install():
                  backup.INSTALLED / "backup-beelink-config.py")
     for name, expected, _ in timer_specs:
         atomic_write(UNIT_DIR / name, expected)
-    for name in ("beelink-job-mac2016-sleep.service", "beelink-job-mac2016-sleep.timer"):
+    for name in managed_job_units:
         atomic_write(UNIT_DIR / name, definitions[name])
 
     run("systemd-analyze", "verify", *[
         str(UNIT_DIR / name) for name in (
             "beelink-certificates.service", "beelink-certificates.timer",
             "beelink-config-backup.service", "beelink-config-backup-failure.service",
-            "beelink-config-backup.timer", "beelink-job-mac2016-sleep.service",
-            "beelink-job-mac2016-sleep.timer")], env={
+            "beelink-config-backup.timer", *managed_job_units)], env={
                 **os.environ,
                 "SYSTEMD_UNIT_PATH": "/etc/systemd/system:/run/systemd/generator.early:"
                                      "/run/systemd/generator:/run/systemd/generator.late:",
@@ -153,9 +164,11 @@ def install():
     run("systemctl", "daemon-reload")
     run("systemctl", "restart", "beelink-certificates.timer",
         "beelink-config-backup.timer")
-    run("systemctl", "enable", "--now", "beelink-job-mac2016-sleep.timer")
+    run("systemctl", "enable", "--now", "beelink-job-gitlab-update-check.timer",
+        "beelink-job-mac2016-sleep.timer")
     run("systemctl", "list-timers", "beelink-certificates.timer",
-        "beelink-config-backup.timer", "beelink-job-mac2016-sleep.timer", "--no-pager")
+        "beelink-config-backup.timer", "beelink-job-gitlab-update-check.timer",
+        "beelink-job-mac2016-sleep.timer", "--no-pager")
     print("Night schedule installed. Existing services were not restarted.")
 
 

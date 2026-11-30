@@ -128,6 +128,20 @@ def suggest_runners(runner, targets, runner_images):
     return runners
 
 
+def update_command(current, targets, runners):
+    arguments = [
+        "sudo python3 monitoring/update-beelink-gitlab.py \\",
+        "  --versions " + " ".join(".".join(map(str, target)) for target in targets) + " \\",
+        "  --runner-versions " + " ".join(".".join(map(str, target)) for target in runners) + " \\",
+    ]
+    reviewed = any(target[:2] != previous[:2]
+                   for previous, target in zip([current, *targets[:-1]], targets))
+    if reviewed:
+        arguments.append("  --upgrade-path-reviewed \\")
+    arguments.append("  --apply")
+    return reviewed, "\n".join(arguments)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gitlab", help="Override installed GitLab version for planning")
@@ -150,10 +164,17 @@ def main():
     print(f"Installed GitLab: {fmt(current)}; Runner: {fmt(runner)}")
     print("Scope: latest available multi-architecture images within the installed GitLab major version.")
     if not targets:
+        print("Update recommended: no")
         print("GitLab is already at the latest available version in this major release.")
         return
+    print("Update recommended: yes")
     print("--versions " + " ".join(map(fmt, targets)))
     print("--runner-versions " + " ".join(map(fmt, runners)))
+    reviewed, command = update_command(current, targets, runners)
+    if reviewed:
+        print("Review every required stop and release note before running this command; "
+              "it includes --upgrade-path-reviewed.")
+    print("Update command:\n" + command)
     print("Suggestion only: check GitLab's upgrade path and version-specific notes manually,")
     print("including conditional stops and migrations, before using --upgrade-path-reviewed.")
     print("Upgrade path: https://docs.gitlab.com/update/upgrade_paths/")

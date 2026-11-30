@@ -37,6 +37,23 @@ class VersionSuggestionTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "newer"):
             PLAN.gitlab_targets((19, 6, 2), [(19, 6, 1)], [(19, 5)])
 
+    def test_update_command_contains_exact_gitlab_and_runner_versions(self):
+        reviewed, command = PLAN.update_command(
+            (19, 5, 3), [(19, 5, 8)], [(19, 5, 6)])
+        self.assertFalse(reviewed)
+        self.assertEqual(command, (
+            "sudo python3 monitoring/update-beelink-gitlab.py \\\n"
+            "  --versions 19.5.8 \\\n"
+            "  --runner-versions 19.5.6 \\\n"
+            "  --apply"))
+
+    def test_update_command_marks_manual_upgrade_path_review(self):
+        reviewed, command = PLAN.update_command(
+            (19, 5, 3), [(19, 5, 8), (19, 8, 4)], [(19, 5, 6), (19, 8, 4)])
+        self.assertTrue(reviewed)
+        self.assertIn("--versions 19.5.8 19.8.4", command)
+        self.assertIn("--upgrade-path-reviewed", command)
+
     def test_scope_and_official_stop_format_fail_closed(self):
         self.assertEqual(PLAN.required_stops(
             '---\n- major: 19\n  minor: 5\n  comments: "info"\n- major: 19\n  minor: 8\n'),

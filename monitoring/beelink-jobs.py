@@ -19,6 +19,7 @@ STATE = Path("/var/lib/beelink-jobs")
 INSTALLED = Path("/usr/local/libexec/beelink-jobs")
 JOBS = {
     "postgresql": ("19:15:00", "PostgreSQL backups"),
+    "gitlab-update-check": ("02:50:00", "GitLab update check"),
     "apache": ("03:05:00", "Apache mirror sync"),
     "gitlab": ("03:15:00", "GitLab standby backup"),
     "owncloud": ("04:00:00", "ownCloud mirror sync"),
@@ -36,7 +37,7 @@ SSH_OPTIONS = [
 MIRROR = "hannes@192.168.178.70"
 SLEEP_REQUEST = STATE / "mac2016-sleep-requested.json"
 LIFECYCLE_LOCK = Path("/run/lock/beelink-staging-control.lock")
-NIGHT_JOBS = ("apache", "gitlab", "owncloud", "mxserver", "matomo")
+NIGHT_JOBS = ("gitlab-update-check", "apache", "gitlab", "owncloud", "mxserver", "matomo")
 PG = ("beelink-databases-mxserver-1", "beelink-databases-owncloud-1",
       "camera-postgres-db-1")
 MAIL_HELPERS = (
@@ -372,6 +373,8 @@ def execute(job):
         run("python3", str(ROOT / "sync-matomo.py"), "--apply", env=environment())
     elif job == "gitlab":
         gitlab()
+    elif job == "gitlab-update-check":
+        run("python3", str(INSTALLED / "suggest-beelink-gitlab-versions.py"))
     elif job == "apache":
         wordpress()
     elif job == "monitor":
@@ -428,10 +431,17 @@ def notified_run(job):
         temporary.write_text(json.dumps(report, indent=2) + "\n")
         temporary.chmod(0o644)
         temporary.replace(status_path)
-        # Monitoring retains change-only alerts; scheduled backup/sync jobs mail every run.
-        if job != "monitor" or previous.get("result") != report["result"]:
+        update_recommended = "Update recommended: yes" in text
+        should_notify = (
+            job != "monitor" and
+            (job != "gitlab-update-check" or not success or update_recommended)
+        ) or (job == "monitor" and previous.get("result") != report["result"])
+        if should_notify:
+            subject = f"[beelink] {report['result']}: {JOBS[job][1]}"
+            if job == "gitlab-update-check" and success and update_recommended:
+                subject = "[beelink] Update recommended: GitLab"
             send_status_mail(
-                f"[beelink] {report['result']}: {JOBS[job][1]}",
+                subject,
                 json.dumps(report, indent=2) + "\n\n" + text[-20000:],
             )
         if not success:
@@ -502,6 +512,8 @@ def install():
     for source, target in (
             (ROOT / "beelink-jobs.py", INSTALLED / "beelink-jobs.py"),
             (ROOT / "send-health-mail.py", INSTALLED / "send-health-mail.py"),
+            (ROOT / "suggest-beelink-gitlab-versions.py",
+             INSTALLED / "suggest-beelink-gitlab-versions.py"),
             (ROOT / "postgresql-backup.sh", INSTALLED / "postgresql-backup.sh"),
             (ROOT / "sync-matomo.py", INSTALLED / "sync-matomo.py"),
             (ROOT.parent / "owncloud/sync-beelink.sh", INSTALLED / "owncloud/sync-beelink.sh"),

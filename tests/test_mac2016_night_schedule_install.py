@@ -37,6 +37,7 @@ class NightScheduleInstallerTest(unittest.TestCase):
                 definitions = {}
                 definitions.update(INSTALLER.renewal.units())
                 definitions.update(INSTALLER.backup.units())
+                definitions.update(INSTALLER.jobs.units())
                 for name in ("beelink-certificates.service", "beelink-config-backup.service",
                              "beelink-config-backup-failure.service"):
                     (unit_dir / name).write_text(definitions[name])
@@ -46,8 +47,14 @@ class NightScheduleInstallerTest(unittest.TestCase):
             self.assertIn("/run/systemd/generator:", verify.kwargs["env"]["SYSTEMD_UNIT_PATH"])
             targets = [call.args[1] for call in copy.call_args_list]
             self.assertIn(backup_dir / "backup-beelink-config.py", targets)
+            self.assertIn(jobs_dir / "suggest-beelink-gitlab-versions.py", targets)
             self.assertNotIn(backup_dir, targets)
             self.assertNotIn(backup_dir.parent / "control-beelink-staging.py", targets)
+            gitlab_timer = unit_dir / "beelink-job-gitlab-update-check.timer"
+            self.assertIn("OnCalendar=*-*-* 02:50:00", gitlab_timer.read_text())
+            enable = next(call for call in run.call_args_list
+                          if call.args[:3] == ("systemctl", "enable", "--now"))
+            self.assertIn("beelink-job-gitlab-update-check.timer", enable.args)
 
     def test_copy_refuses_directory_destination(self):
         with tempfile.TemporaryDirectory() as temporary:

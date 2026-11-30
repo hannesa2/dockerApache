@@ -440,7 +440,11 @@ sudo python3 monitoring/suggest-beelink-gitlab-versions.py
 
 Das Skript liest die laufenden beelink-Versionen, GitLabs veroeffentlichte
 Upgrade-Stopps und die aktiven Docker-Hub-Images fuer amd64 und arm64. Es
-zeigt `--versions` und `--runner-versions` an, fuehrt aber kein Update aus.
+zeigt `--versions`, `--runner-versions` und bei einem Update-Vorschlag den
+fertigen `sudo ... --apply`-Befehl mit den konkreten Versionsnummern an, fuehrt
+aber kein Update aus. Der beelink-Job prueft dies taeglich um 02:50 Uhr und
+sendet nur bei einem Update-Vorschlag eine E-Mail; fehlgeschlagene Checks werden
+ebenfalls gemeldet.
 Fuer eine Planung ohne Docker-Zugriff koennen beide Ausgangsversionen mit
 `--gitlab 19.5.3 --runner 19.5.3` angegeben werden. Waehrend eines laufenden
 Updates sind die automatisch gelesenen Versionen nur eine Momentaufnahme.
