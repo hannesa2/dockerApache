@@ -29,6 +29,7 @@ class IntranetTest(unittest.TestCase):
                     "https://192.168.178.142:4848/"):
             self.assertIn(f'href="{url}"', PAGE.HTML)
         self.assertIn("ServerName beelink\n", PAGE.CONFIG)
+        self.assertIn('href="/status.html"', PAGE.HTML)
         self.assertNotIn("ServerAlias *", PAGE.CONFIG)
         self.assertEqual(PAGE.HTML.count("<table>"), 1)
         self.assertIn("beelink &ndash; Einstiegspunkt und Kommentar", PAGE.HTML)

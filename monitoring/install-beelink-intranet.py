@@ -135,7 +135,7 @@ def render_page():
 <body>
 <main>
   <h1>beelink - Intranet</h1>
-  <p>Inventar und Einstiegsadressen. Die Liste zeigt keine Live-Statusanzeige.</p>
+  <p>Inventar und Einstiegsadressen. <a href="/status.html">Live-Status der Dienste</a></p>
   <p class="note">Spiegel sind keine unabhängigen Produktionssysteme. Für Domain-URLs
   muss die DNS-Auflösung zum jeweiligen Host passen; insbesondere im WLAN kann
   eine abweichende DNS-Auflösung den Zugriff verhindern. Direkte Java-Ports sind
@@ -210,6 +210,7 @@ def update_page(directory, config):
     known_digests = {
         "2f5b202d3fb01f9e55a780ae93a12ebd15da74da490528c11e8e55fdba3a381c",
         "c08a7efafe62503ace51553061dbddd7743adab63390eb1f7c45e025e8ba7601",
+        "2f869d04c484350a88f17586a326bf157a819e133992cfdf57651938f298296a",
     }
     if previous not in (LEGACY_HTML, HTML) and previous_digest not in known_digests:
         raise RuntimeError("Intranet page differs; inspect before updating")

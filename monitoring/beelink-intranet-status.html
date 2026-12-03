@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Live-Status – beelink und mac2016</title>
+  <style>
+    body { font: 16px/1.5 system-ui, sans-serif; color: #17212b; background: #f3f5f7; margin: 0; padding: 2rem 1rem; }
+    main { max-width: 1200px; margin: auto; background: white; padding: clamp(1rem, 4vw, 2rem); border-radius: 12px; }
+    h1 { margin-top: 0; }
+    a { color: #0757a6; overflow-wrap: anywhere; }
+    .note { color: #475569; }
+    .table-wrap { overflow-x: auto; }
+    table { border-collapse: collapse; width: 100%; min-width: 700px; }
+    th, td { padding: .7rem; text-align: left; vertical-align: top; border-bottom: 1px solid #dce2e8; }
+    th { background: #edf2f7; }
+    .ok { color: #146c2e; font-weight: 600; }
+    .error { color: #ad1b1b; font-weight: 600; }
+    .unknown { color: #735600; font-weight: 600; }
+  </style>
+</head>
+<body>
+<main>
+  <p><a href="/">← Intranet-Übersicht</a></p>
+  <h1>Live-Status der Dienste</h1>
+  <p id="summary" class="unknown" role="status">Status wird geladen …</p>
+  <p class="note">Prüfung vom beelink aus, normalerweise alle 30 Sekunden. Erreichbar bedeutet
+    eine passende HTTP-Antwort, nicht dass alle Funktionen oder Anmeldungen geprüft wurden.
+    mac2016 kann im geplanten Standby nicht erreichbar sein. Datenbanken und
+    Sicherungsjobs sind hier nicht enthalten. „Zuletzt erfolgreich“ wird seit
+    Beginn der Aufzeichnung gespeichert; ein unbekannter Wert bedeutet nicht,
+    dass der Dienst noch nie funktioniert hat. Die Dienstlinks zeigen das geprüfte Ziel;
+    der Zugriff vom Browser kann wegen DNS oder Netzwerkeinstellungen abweichen.</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th scope="col">System</th><th scope="col">Dienst</th><th scope="col">Status</th>
+        <th scope="col">Zuletzt erfolgreich</th></tr></thead>
+      <tbody id="results"></tbody>
+    </table>
+  </div>
+</main>
+<script>
+  const summary = document.getElementById("summary");
+  const results = document.getElementById("results");
+  function formatTime(value) {
+    const time = value ? Date.parse(value) : NaN;
+    return Number.isFinite(time) ? new Date(time).toLocaleString("de-DE") : "Unbekannt";
+  }
+  async function refresh() {
+    try {
+      const response = await fetch("/status.json", {cache: "no-store"});
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const data = await response.json();
+      const checked = Date.parse(data.checked_at);
+      if (!Number.isFinite(checked) || !Array.isArray(data.checks)) throw new Error("Ungültige Statusdaten");
+      const age = Date.now() - checked;
+      const stale = age > 90000 || age < -30000;
+      summary.className = stale ? "unknown" : "ok";
+      summary.textContent = `${stale ? "Veraltet – " : ""}Letzte Prüfung: ${new Date(checked).toLocaleString("de-DE")}`;
+      results.replaceChildren();
+      for (const check of data.checks) {
+        const row = results.insertRow();
+        row.insertCell().textContent = check.host;
+        const serviceCell = row.insertCell();
+        try {
+          const url = new URL(check.url);
+          if (!["http:", "https:"].includes(url.protocol)) throw new Error("Ungültiges Protokoll");
+          const link = document.createElement("a");
+          link.href = url.href;
+          link.textContent = check.name;
+          serviceCell.appendChild(link);
+        } catch {
+          serviceCell.textContent = check.name;
+        }
+        const state = row.insertCell();
+        state.className = stale ? "unknown" : check.ok ? "ok" : "error";
+        state.textContent = stale ? "Veraltet" : check.ok ? `Erreichbar (${check.detail})` : `Nicht erreichbar (${check.detail})`;
+        row.insertCell().textContent = formatTime(check.last_success);
+      }
+    } catch (error) {
+      summary.className = "error";
+      summary.textContent = `Statusdaten nicht verfügbar: ${error.message}`;
+      results.replaceChildren();
+    }
+  }
+  refresh();
+  setInterval(refresh, 15000);
+</script>
+</body>
+</html>

@@ -378,6 +378,29 @@ delivery. Inspect delivery failures with
 unit itself enters the failed state; the periodic health monitors remain needed.
 Installing the alert does not notify retroactively about an existing failure.
 
+The intranet at `http://beelink/` links to an endpoint status page for beelink
+and mac2016. Install or reinstall it directly on beelink with:
+
+```bash
+cd ~/git/dockerApache
+sudo python3 monitoring/beelink-intranet-status.py --install
+```
+
+The timer probes the listed HTTP endpoints from beelink about every 30 seconds;
+the browser refreshes the status every 15 seconds and marks data older than
+90 seconds as stale. An HTTP response indicates reachability, not that a login
+or all application functions work. mac2016 may be unreachable during standby.
+Each row shows its most recent successful check. These
+success times persist across collector runs and are unknown until a success
+has been observed; pre-existing successful snapshot entries are migrated.
+Service names link to the actual probe target; browser DNS and network access
+can differ from the collector's view.
+Database and backup-job health remain in the existing monitors. The page and
+its status data are unauthenticated on the intranet virtual host; they expose
+service names and reachability to anyone who can reach that virtual host.
+To diagnose the collector use
+`sudo journalctl -u beelink-intranet-status.service --no-pager`.
+
 mac2016 runs `monitoring/systems-health-check-mac.sh` hourly at minute 10.
 It checks mac2016 locally and queries beelink over SSH; the hourly beelink
 monitor checks production services and job freshness. Preserve the explicit
