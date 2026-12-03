@@ -360,6 +360,24 @@ python3 /usr/local/bin/beelink-job-status --report
 systemctl list-timers 'beelink-job-*'
 ```
 
+For an immediate email when `beelink-production.service` enters the failed
+state, install its independent systemd failure alert directly on beelink:
+
+```bash
+cd ~/git/dockerApache
+sudo python3 monitoring/install-beelink-production-alert.py --install
+sudo python3 /usr/local/libexec/beelink-production-alert/install-beelink-production-alert.py --test
+```
+
+Installation reloads systemd without restarting production. The test sends an
+explicitly labelled test email. The alert includes the service status and recent
+journal output, does not restart production, and requires working local mail
+delivery. Inspect delivery failures with
+`sudo journalctl -u beelink-production-failure-alert.service --no-pager`.
+`OnFailure` does not report dependency jobs that fail before the production
+unit itself enters the failed state; the periodic health monitors remain needed.
+Installing the alert does not notify retroactively about an existing failure.
+
 mac2016 runs `monitoring/systems-health-check-mac.sh` hourly at minute 10.
 It checks mac2016 locally and queries beelink over SSH; the hourly beelink
 monitor checks production services and job freshness. Preserve the explicit
