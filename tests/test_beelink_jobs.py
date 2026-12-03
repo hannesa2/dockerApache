@@ -232,6 +232,17 @@ class BeelinkJobsTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "directly on beelink"):
                 JOBS.guard()
 
+    def test_monitor_guard_runs_when_production_and_storage_are_unavailable(self):
+        with patch.object(JOBS.os, "getuid", return_value=0), \
+                patch.object(JOBS.socket, "gethostname", return_value="beelink"), \
+                patch.object(JOBS.os, "listdir") as listdir, \
+                patch.object(JOBS, "capture") as capture, \
+                patch.object(JOBS, "run") as run:
+            JOBS.guard(require_production=False, require_storage=False)
+            listdir.assert_not_called()
+            capture.assert_not_called()
+            run.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -69,16 +69,18 @@ def send_status_mail(subject, body):
     raise RuntimeError("Mail helper is unavailable: send-health-mail.py")
 
 
-def guard():
+def guard(require_production=True, require_storage=True):
     if os.getuid() != 0 or socket.gethostname().split(".")[0].lower() != "beelink":
         raise RuntimeError("Run as root directly on beelink")
-    os.listdir("/daten")
-    if capture("findmnt", "-rn", "-M", "/daten", "-t", "ext4", "-o", "UUID") != \
-            "c0c42461-ae4c-4edb-a993-bba94a05ed6c":
-        raise RuntimeError("Expected encrypted T7 is not mounted")
-    if RUNTIME.is_symlink() or RUNTIME.stat().st_uid != 0 or RUNTIME.stat().st_mode & 0o077:
-        raise RuntimeError("Expected private root-owned runtime")
-    run("systemctl", "is-active", "--quiet", "beelink-production.service")
+    if require_storage:
+        os.listdir("/daten")
+        if capture("findmnt", "-rn", "-M", "/daten", "-t", "ext4", "-o", "UUID") != \
+                "c0c42461-ae4c-4edb-a993-bba94a05ed6c":
+            raise RuntimeError("Expected encrypted T7 is not mounted")
+        if RUNTIME.is_symlink() or RUNTIME.stat().st_uid != 0 or RUNTIME.stat().st_mode & 0o077:
+            raise RuntimeError("Expected private root-owned runtime")
+    if require_production:
+        run("systemctl", "is-active", "--quiet", "beelink-production.service")
 
 
 def environment():
@@ -593,7 +595,8 @@ def main():
             raise RuntimeError("Run as root directly on beelink")
         notified_run(args.run)
         return
-    guard()
+    monitoring = args.execute == "monitor"
+    guard(require_production=not monitoring, require_storage=not monitoring)
     if args.install:
         install()
     elif args.preflight:
@@ -601,7 +604,7 @@ def main():
     else:
         with Path("/run/lock/beelink-staging-control.lock").open("w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            guard()
+            guard(require_production=not monitoring, require_storage=not monitoring)
             execute(args.execute)
 
 
