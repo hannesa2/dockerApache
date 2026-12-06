@@ -239,6 +239,11 @@ in den überwachten Verzeichnissen werden ebenfalls gemeldet. Gepinnte,
 zurückgezogene Migrationshelfer werden nicht mit aktuellen Quellen verglichen.
 Optionale lokale Kopien des Mail-Helfers werden nur verglichen, wenn sie
 vorhanden sind; der gemeinsame Helfer unter `beelink-jobs` bleibt erforderlich.
+Bei `Installed helper differs` folgt für bekannte Installer der konkrete
+Update-Befehl samt Voraussetzungen und Nebenwirkungen. Diesen nach Prüfung der
+Unterschiede direkt auf beelink ausführen; Git führt ihn nicht automatisch aus.
+Ohne zugeordneten Update-Installer wird stattdessen ein `sudo diff`-Befehl
+zur Prüfung angezeigt, kein ungeprüfter Überschreibbefehl.
 Die Prüfung lässt sich auch direkt auf beelink ausführen:
 
 ```bash

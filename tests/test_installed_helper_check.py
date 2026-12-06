@@ -83,6 +83,51 @@ class InstalledHelperCheckTest(unittest.TestCase):
         self.assertIn("Installed helper differs:", output)
         self.assertIn(str(self.installed), output)
         self.assertIn(str(self.source), output)
+        self.assertIn("sudo python3 " + str(self.root / "monitoring/beelink-jobs.py")
+                      + " --install", output)
+        self.assertIn("Runs a database backup", output)
+
+    def test_changed_group_helpers_show_their_installer_and_side_effects(self):
+        for group, (script, option, note) in CHECK.INSTALLERS.items():
+            with self.subTest(group=group):
+                directory = self.libexec / group
+                directory.mkdir(exist_ok=True)
+                installed = directory / "helper.py"
+                installed.write_text("old\n")
+                with patch.object(CHECK, "GROUPS", {group: {"helper.py": "monitoring/job.py"}}), \
+                        patch.object(self, "files", {
+                            self.libexec: b"d", directory: b"d", installed: b"f"}):
+                    status, output = self.checked()
+                self.assertEqual(status, 1)
+                self.assertIn("Installed helper differs:", output)
+                self.assertIn("sudo python3 " + str(self.root / script) + " " + option, output)
+                self.assertIn(note, output)
+
+    def test_changed_status_helper_uses_jobs_installer(self):
+        self.status_helper.write_text("old\n")
+        status, output = self.checked()
+        self.assertEqual(status, 1)
+        self.assertIn("sudo python3 " + str(self.root / "monitoring/beelink-jobs.py")
+                      + " --install", output)
+
+    def test_standalone_without_update_installer_gets_inspection_command(self):
+        installed = self.libexec / "beelink-helper.py"
+        installed.write_text("old\n")
+        self.files[installed] = b"f"
+        with patch.object(CHECK, "STANDALONE", {"beelink-helper.py": "monitoring/job.py"}):
+            status, output = self.checked()
+        self.assertEqual(status, 1)
+        self.assertIn("No verified update installer is mapped", output)
+        self.assertIn(f"sudo diff -u -- {installed} {self.source}", output)
+
+    def test_hint_quotes_checkout_paths_with_spaces(self):
+        root = self.root / "checkout with spaces"
+        output = io.StringIO()
+        with patch.object(CHECK, "ROOT", root), contextlib.redirect_stderr(output):
+            CHECK.update_hint(self.installed, self.source)
+        command = output.getvalue().split("run directly on beelink: ", 1)[1].splitlines()[0]
+        self.assertEqual(CHECK.shlex.split(command), [
+            "sudo", "python3", str(root / "monitoring/beelink-jobs.py"), "--install"])
 
     def test_missing_source_and_installed_helper(self):
         self.source.unlink()

@@ -323,11 +323,17 @@ def start():
 
 
 def install(prepared=False):
-    install_database_snapshot()
-    preflight(allow_stopped_recreation=prepared)
     sources = ("control-beelink-staging.py", "start-beelink-apps.py",
                "start-beelink-frontend.py", "start-beelink-artifacts.py",
-               "start-beelink-dns.py", "prepare-beelink-gitlab-runner.py")
+               "start-beelink-dns.py")
+    for name in sources:
+        source = Path(__file__).with_name(name)
+        if source.is_symlink() or not source.is_file():
+            raise RuntimeError("Missing or symlinked installer source: " + str(source))
+        if (LIBEXEC / name).is_symlink():
+            raise RuntimeError("Managed helper must not be a symlink: " + name)
+    install_database_snapshot()
+    preflight(allow_stopped_recreation=prepared)
     if LIBEXEC.is_symlink() or UNIT.is_symlink():
         raise RuntimeError("Managed installation paths must not be symlinks")
     if UNIT.exists() and UNIT.read_text() != UNIT_TEXT:

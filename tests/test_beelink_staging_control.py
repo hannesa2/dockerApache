@@ -271,10 +271,13 @@ class BeelinkStagingControlTest(unittest.TestCase):
             source.mkdir()
             for name in ("control-beelink-staging.py", "start-beelink-apps.py",
                          "start-beelink-frontend.py", "start-beelink-artifacts.py",
-                         "start-beelink-dns.py", "prepare-beelink-gitlab-runner.py"):
+                         "start-beelink-dns.py"):
                 (source / name).write_text("# fixture\n")
             unit = root / "beelink-production.service"
             library = root / "libexec"
+            library.mkdir()
+            retired = library / "prepare-beelink-gitlab-runner.py"
+            retired.write_text("# pinned historical helper\n")
             with patch.object(CONTROL, "__file__", str(source / "control-beelink-staging.py")), \
                     patch.object(CONTROL, "LIBEXEC", library), \
                     patch.object(CONTROL, "UNIT", unit), \
@@ -285,12 +288,35 @@ class BeelinkStagingControlTest(unittest.TestCase):
                 CONTROL.install()
             self.assertEqual(unit.read_text(), CONTROL.UNIT_TEXT)
             self.assertEqual((library / "start-beelink-frontend.py").read_text(), "# fixture\n")
+            self.assertEqual(retired.read_text(), "# pinned historical helper\n")
             self.assertEqual((library / "control-beelink-staging.py").stat().st_mode & 0o777, 0o644)
             self.assertEqual(run.call_args_list[0].args[:2], ("systemd-analyze", "verify"))
             self.assertIn("/run/systemd/generator:",
                           run.call_args_list[0].kwargs["env"]["SYSTEMD_UNIT_PATH"])
             self.assertEqual(run.call_args_list[1].args, ("systemctl", "daemon-reload"))
             self.assertFalse(any("enable" in call.args for call in run.call_args_list))
+
+    def test_missing_installer_source_fails_before_updating_helpers(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "source"
+            source.mkdir()
+            (source / "control-beelink-staging.py").write_text("# new\n")
+            library = root / "libexec"
+            library.mkdir()
+            installed = library / "control-beelink-staging.py"
+            installed.write_text("# installed\n")
+            with patch.object(CONTROL, "__file__", str(source / "control-beelink-staging.py")), \
+                    patch.object(CONTROL, "LIBEXEC", library), \
+                    patch.object(CONTROL, "install_database_snapshot") as snapshot, \
+                    patch.object(CONTROL, "preflight") as preflight, \
+                    patch.object(CONTROL, "run") as run:
+                with self.assertRaisesRegex(RuntimeError, "Missing or symlinked installer source"):
+                    CONTROL.install(prepared=True)
+            self.assertEqual(installed.read_text(), "# installed\n")
+            snapshot.assert_not_called()
+            preflight.assert_not_called()
+            run.assert_not_called()
 
     def test_dns_network_exception_is_narrow_and_readonly(self):
         candidate = {"name": "beelink-dns", "services": {"dns": {

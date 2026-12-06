@@ -2,6 +2,7 @@
 """Compare beelink's installed helpers with their repository sources."""
 import hashlib
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 
@@ -52,6 +53,40 @@ STANDALONE = {
 }
 # The retired migration helper is intentionally pinned, not updated from Git.
 PINNED = {LIBEXEC / "beelink-staging/prepare-beelink-gitlab-runner.py"}
+
+INSTALLERS = {
+    "beelink-staging": (
+        "monitoring/control-beelink-staging.py", "--install-prepared",
+        "Updates helpers without restarting production; existing staging checks must pass.",
+    ),
+    "beelink-config-backup": (
+        "monitoring/backup-beelink-config.py", "--install-weekly",
+        "Requires a verified backup report; enables the configuration backup timer.",
+    ),
+    "beelink-jobs": (
+        "monitoring/beelink-jobs.py", "--install",
+        "Runs a database backup and health checks, updates mac2016 helpers and enables job timers.",
+    ),
+    "owncloud-backintime": (
+        "owncloud/schedule-backintime-beelink.py", "--install",
+        "Verifies the existing backup and updates cron/systemd scheduling; enables backup timers.",
+    ),
+}
+
+
+def update_hint(installed, source):
+    group = "beelink-jobs" if installed == STATUS_HELPER else next(
+        (name for name in INSTALLERS if LIBEXEC / name in installed.parents), None)
+    if group is not None:
+        script, option, note = INSTALLERS[group]
+        command = shlex.join(["sudo", "python3", str(ROOT / script), option])
+        print(f"HINT: After reviewing differences, run directly on beelink: {command}",
+              file=sys.stderr)
+        print(f"HINT: {note}", file=sys.stderr)
+    else:
+        command = shlex.join(["sudo", "diff", "-u", "--", str(installed), str(source)])
+        print(f"HINT: No verified update installer is mapped; inspect first: {command}",
+              file=sys.stderr)
 
 
 def hostname():
@@ -125,6 +160,7 @@ def check():
         if installed_hash != source_hash:
             print(f"WARNING: Installed helper differs: {installed} <- {source}",
                   file=sys.stderr)
+            update_hint(installed, source)
             warnings = True
     if warnings:
         print("WARNING: Review differences and use the appropriate installer; "
