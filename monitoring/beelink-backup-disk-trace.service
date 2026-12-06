@@ -1,0 +1,13 @@
+[Unit]
+Description=Trace verified beelink backup HDD block I/O
+After=systemd-udevd.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -u /usr/local/libexec/beelink-backup-disk-trace.py
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

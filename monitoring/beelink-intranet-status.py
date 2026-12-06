@@ -23,6 +23,9 @@ UUID = "c0c42461-ae4c-4edb-a993-bba94a05ed6c"
 PREVIOUS_PAGE_SHA256 = {
     "12b4a2cccf3fe6be119820a92918527119061c233a7ee06f4d98faadba0e5148",
     "1d75948542605bcc819d02d80a2a38826eef2bd6d9d3fd964cca7dc2947ef130",
+    "b68c6f3c7c6b3e8fc41414af6a3322bf73adcd014f98508a6cd406d6303cc46c",
+    "2c3198d2b4f856713f8897cc8571c4fe1e799c39768872b91c64349807d502e3",
+    "00afb6e4cdd1ed85ffe0d0fab724f0b8405691ef9672c1d12c955e0351556cc8",
 }
 MAC = "192.168.178.70"
 BEELINK = "192.168.178.142"
@@ -171,6 +174,69 @@ def timed_probe(check):
     return result
 
 
+def disk_report():
+    now = dt.datetime.now(dt.timezone.utc)
+    def service_state(unit):
+        result = subprocess.run(
+            ["systemctl", "is-active", unit], capture_output=True, text=True, timeout=10,
+        )
+        if result.returncode not in (0, 3, 4):
+            raise RuntimeError(f"Cannot determine {unit} state")
+        return result.stdout.strip() or "unbekannt"
+
+    trace_state = service_state("beelink-backup-disk-trace.service")
+    idle_state = service_state("beelink-backup-disk-idle.service")
+    journal = run(
+        "journalctl", "--no-pager", "-o", "json", "--since",
+        (now - dt.timedelta(hours=24)).isoformat(), "-n", "5001",
+        "-u", "beelink-backup-disk-idle.service",
+        "-u", "beelink-backup-disk-trace.service",
+        capture_output=True, text=True, timeout=20,
+    )
+    lines = journal.stdout.splitlines()
+    truncated = len(lines) > 5000
+    events = []
+    for line in lines[-5000:]:
+        entry = json.loads(line)
+        message = entry.get("MESSAGE")
+        if not isinstance(message, str):
+            continue
+        kind = None
+        if entry.get("_SYSTEMD_UNIT") == "beelink-backup-disk-idle.service":
+            kind = {
+                "Disk activity detected after standby request": "activity",
+                "SCSI standby command accepted": "standby",
+            }.get(message)
+            if (message.startswith(("Monitoring verified backup HDD;",
+                                    "Backup disk standby monitoring failed:",
+                                    "Stopping beelink-backup-disk-idle.service",
+                                    "Stopped beelink-backup-disk-idle.service",
+                                    "beelink-backup-disk-idle.service: Main process exited",
+                                    "beelink-backup-disk-idle.service: Deactivated successfully"))
+                    or "beelink-backup-disk-idle.service: Failed" in message):
+                kind = "unknown"
+        trace_fields = message.split("\t")
+        if (entry.get("_SYSTEMD_UNIT") == "beelink-backup-disk-trace.service"
+                and len(trace_fields) == 5 and trace_fields[0] == "HDDIO"
+                and trace_fields[1].isdigit() and trace_fields[2].isdigit()):
+            kind = "io"
+        if not kind:
+            continue
+        try:
+            when = dt.datetime.fromtimestamp(
+                int(entry["__REALTIME_TIMESTAMP"]) / 1_000_000, dt.timezone.utc
+            ).isoformat()
+        except (KeyError, ValueError, TypeError, OverflowError) as error:
+            raise RuntimeError("Invalid HDD journal timestamp") from error
+        event = {"time": when, "kind": kind}
+        if kind == "io":
+            event.update(device=int(trace_fields[1]), pid=int(trace_fields[2]),
+                         process=trace_fields[3], operation=trace_fields[4])
+        events.append(event)
+    return {"checked_at": now.isoformat(), "trace_state": trace_state, "idle_state": idle_state,
+            "truncated": truncated, "events": events}
+
+
 def collect():
     check_mount()
     previous = previous_successes(DIRECTORY / "status.json")
@@ -182,6 +248,12 @@ def collect():
     report = {"checked_at": timestamp(), "checks": checks}
     check_mount()
     atomic_write(DIRECTORY / "status.json", json.dumps(report, ensure_ascii=False) + "\n")
+    try:
+        disk = disk_report()
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        print(f"HDD monitoring collection failed: {error}", flush=True)
+        disk = {"checked_at": timestamp(), "error": str(error)}
+    atomic_write(DIRECTORY / "disk-status.json", json.dumps(disk, ensure_ascii=False) + "\n")
     print(f"Published {len(checks)} endpoint checks.", flush=True)
 
 

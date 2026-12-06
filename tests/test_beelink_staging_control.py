@@ -139,8 +139,7 @@ class BeelinkStagingControlTest(unittest.TestCase):
             root = Path(temporary)
             root.chmod(0o700)
             for name in ("frontend/frontend-report.json", "wordpress/wordpress-report.json",
-                         "artifacts/artifacts-report.json", "dns/dns-report.json",
-                         "java-web/copy-sites-retired"):
+                         "artifacts/artifacts-report.json", "dns/dns-report.json"):
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.touch()

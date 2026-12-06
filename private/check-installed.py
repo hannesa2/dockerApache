@@ -44,6 +44,7 @@ OPTIONAL = {
 }
 STANDALONE = {
     "activate-beelink-operations.py": "monitoring/activate-beelink-operations.py",
+    "beelink-backup-disk-trace.py": "monitoring/beelink-backup-disk-trace.py",
     "beelink-backup-disk-idle.py": "monitoring/beelink-backup-disk-idle.py",
     "publish-beelink-java-lan.py": "monitoring/publish-beelink-java-lan.py",
     "renew-beelink-certificates.py": "monitoring/renew-beelink-certificates.py",

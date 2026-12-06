@@ -233,8 +233,7 @@ def prepare(apache_image):
 
 
 def verify():
-    retired = (WORK / "copy-sites-retired").is_file()
-    apps.run(*COMPOSE, "up", "-d", *(("glassfish", "wildfly") if retired else ()))
+    apps.run(*COMPOSE, "up", "-d", "glassfish", "wildfly")
     # Reuse the same fail-fast readiness checks with this separate project.
     apps.COMPOSE = COMPOSE
     apps.wait_http("glassfish", ["curl", "--fail", "--silent", "--max-time", "10",
@@ -252,34 +251,14 @@ def verify():
         deployment = deployments.get("result", {}).get(name, {})
         if deployment.get("status") != "OK" or not deployment.get("enabled"):
             raise RuntimeError("WildFly deployment is not running: " + name)
-    if not retired:
-        verify_copy_sites()
     apps.write_json(WORK / "java-web-report.json", {
         "glassfish": "MXServer HTTP and direct JDBC query using configured credentials checked; "
                      "legacy admin TLS/pool ping not checked",
         "wildfly": "HTTP and both deployment runtime states checked",
-        "apache": "Copy sites retired; original WordPress uses its separate Docker project" if retired
-                  else "Configuration, both HTTP vhosts and WordPress database queries checked",
+        "apache": "Disabled; WordPress uses its separate Docker project",
         "production_ready": False,
     })
     print("Isolated Java/web checks complete. TLS/proxies and final sync are separate checks.")
-
-
-def verify_copy_sites():
-    apps.run(*COMPOSE, "exec", "-T", "apache", "apache2ctl", "configtest")
-    for domain, subdir in (("devcopy.mxtracks.info", "dev.mxtracks"),
-                           ("wwwcopy.mxtracks.info", "mxdocs")):
-        apps.wait_http("apache", ["curl", "--fail", "--silent", "--max-time", "15",
-                                 "-H", "Host: " + domain, "http://127.0.0.1/"])
-        configurations = sorted((WORK / "www" / subdir).rglob("wp-config.php"))
-        if len(configurations) != 1:
-            raise RuntimeError("Expected one WordPress installation for " + domain)
-        relative = configurations[0].parent.relative_to(WORK / "www")
-        apps.run(*COMPOSE, "exec", "-T", "apache", "wp", "--allow-root",
-                 "--path=/var/www/html/" + str(relative), "--skip-plugins", "--skip-themes",
-                 "eval", 'global $wpdb; if ((string) $wpdb->get_var("SELECT 1") !== "1") '
-                 '{ WP_CLI::error("WordPress database connection failed"); }',
-                 stdout=subprocess.DEVNULL)
 
 
 def verify_jdbc():

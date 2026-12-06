@@ -20,6 +20,11 @@ class InstalledHelperMappingTest(unittest.TestCase):
             CHECK.GROUPS["beelink-jobs"]["suggest-beelink-gitlab-versions.py"],
             "monitoring/suggest-beelink-gitlab-versions.py")
 
+    def test_backup_disk_trace_has_repository_mapping(self):
+        self.assertEqual(
+            CHECK.STANDALONE["beelink-backup-disk-trace.py"],
+            "monitoring/beelink-backup-disk-trace.py")
+
 
 class InstalledHelperCheckTest(unittest.TestCase):
     def setUp(self):

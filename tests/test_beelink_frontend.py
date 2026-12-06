@@ -49,7 +49,6 @@ class BeelinkFrontendTest(unittest.TestCase):
         self.assertNotIn("localhost:808", text)
         self.assertNotIn("nextcloud", text)
         self.assertIn("AllowEncodedSlashes NoDecode", text)
-        self.assertNotIn("copy.mxtracks.info", text)
         self.assertNotIn("beelink-java-web-apache-1", text)
         self.assertIn("Require all denied", text)
 
@@ -168,25 +167,6 @@ class BeelinkFrontendTest(unittest.TestCase):
                 (work / "vhosts/frontend.conf").write_text("unmanaged change")
                 with self.assertRaises(RuntimeError):
                     FRONT.prepare("image")
-
-    def test_exact_previous_copy_configuration_is_retired_and_backed_up(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            work = Path(temporary)
-            (work / "vhosts").mkdir()
-            old = FRONT.vhosts("172.19.0.1", legacy_copy_sites=True)
-            (work / "vhosts/frontend.conf").write_text(old)
-            with patch.object(FRONT, "WORK", work):
-                config = FRONT.compose_config("image", "172.19.0.15")
-            (work / "compose.json").write_text(json.dumps(config))
-            settings = {"frontend_ip": "172.19.0.15", "gateway": "172.19.0.1"}
-            with patch.object(FRONT, "WORK", work), \
-                    patch.object(FRONT, "homeassistant_settings", return_value=settings):
-                FRONT.prepare("image")
-                FRONT.prepare("image")
-            self.assertEqual((work / "vhosts/frontend.conf").read_text(),
-                             FRONT.vhosts("172.19.0.1"))
-            self.assertEqual((work / "frontend-before-copy-retirement.conf").read_text(), old)
-            self.assertEqual(json.loads((work / "compose.json").read_text()), config)
 
     def test_homeassistant_trust_preserves_includes_and_is_idempotent(self):
         result = FRONT.patch_homeassistant_config(HA_CONFIG, "172.19.0.15")

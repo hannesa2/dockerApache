@@ -56,13 +56,10 @@ MIRROR_SHELL="${MIRROR_SHELL:-zsh}"
 # ── Site definitions ──────────────────────────────────────────────────────────
 # SUBDIR | DB_NAME | DB_USER | DB_PASS | MIRROR_DOMAIN | WP_SUBPATH | SOURCE_DOMAINS
 # SOURCE_DOMAINS: comma-separated list of production hostnames whose URLs get
-#   replaced by MIRROR_DOMAIN in all synced text files (index.html, .htaccess,
-#   wp-config.php, *.conf, …). Include BOTH the "copy" domain used internally
-#   AND the real production domain if any static files reference it directly
-#   (e.g. a static redirect page hardcoding the real prod hostname).
+#   replaced by MIRROR_DOMAIN in all synced text files and WordPress content.
 declare -a SITES=(
-  "dev.mxtracks|wordpress|wordpressuser|V€spa125|dev16.mxtracks.info|/wordpress|devcopy.mxtracks.info,dev.mxtracks.info"
-  "mxdocs|wordpress_mxtracks|wpuser_mxtracks|Us€r.vespa125|www16.mxtracks.info|/wordpress|wwwcopy.mxtracks.info,www.mxtracks.info"
+  "dev.mxtracks|wordpress|wordpressuser|V€spa125|dev16.mxtracks.info|/wordpress|dev.mxtracks.info"
+  "mxdocs|wordpress_mxtracks|wpuser_mxtracks|Us€r.vespa125|www16.mxtracks.info|/wordpress|www.mxtracks.info"
 )
 
 TIMESTAMP="$(date +%Y%m%d_%H%M%S)"
@@ -313,10 +310,9 @@ SQL"
     # The file-level domain substitution (step 3b) only touches files on disk;
     # it does NOT touch links stored inside the WordPress database itself
     # (post content, postmeta, menu items, widget options, etc.). Without this
-    # step, pages render fine but every internal link still points at the old
-    # source domain (e.g. https://devcopy.mxtracks.info/...), which isn't
-    # reachable from the mirror. Run wp-cli search-replace for every
-    # SOURCE_DOMAINS entry so this is fixed automatically on every sync.
+    # step, pages render fine but internal links still point at the old
+    # production domain. Run wp-cli search-replace for every
+    # configured SOURCE_DOMAINS so this is fixed automatically on every sync.
     log ""
     log "==> 5b. Rewriting source-domain links inside WordPress content/DB ..."
     for SRC_DOMAIN in "${SRC_DOMAIN_LIST[@]}"; do
@@ -429,11 +425,14 @@ log ""
 log "  WP-CLI search-replace (run after DNS is live, once per site):"
 for site_def in "${SITES[@]}"; do
     IFS='|' read -r SUBDIR _ _ _ MIRROR_DOMAIN WP_SUBPATH SOURCE_DOMAINS <<< "$site_def"
-    log "  ssh ${MIRROR_HOST} \"cd ${MIRROR_APACHE_DIR} && \\"
-    log "    docker compose exec --user www-data apache wp \\"
-    log "      --path=/var/www/html/${SUBDIR}${WP_SUBPATH} \\"
-    log "      search-replace 'https://devcopy.mxtracks.info' 'https://${MIRROR_DOMAIN}:${MIRROR_HTTPS_PORT}' \\"
-    log "      --all-tables --skip-columns=guid\""
+    IFS=',' read -ra SRC_DOMAIN_LIST <<< "$SOURCE_DOMAINS"
+    for SRC_DOMAIN in "${SRC_DOMAIN_LIST[@]}"; do
+        log "  ssh ${MIRROR_HOST} \"cd ${MIRROR_APACHE_DIR} && \\"
+        log "    docker compose exec --user www-data apache wp \\"
+        log "      --path=/var/www/html/${SUBDIR}${WP_SUBPATH} \\"
+        log "      search-replace 'https://${SRC_DOMAIN}' 'https://${MIRROR_DOMAIN}:${MIRROR_HTTPS_PORT}' \\"
+        log "      --all-tables --skip-columns=guid\""
+    done
 done
 log ""
 log "  Cron (nightly sync from beelink):"

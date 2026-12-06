@@ -122,7 +122,7 @@ class BeelinkWordPressTest(unittest.TestCase):
                 WP.prepare("image")
                 self.assertEqual(chown.call_count, len(WP.SITES))
 
-    def test_original_vhosts_not_copy_or_mirror_domains(self):
+    def test_original_vhosts_use_configured_domains(self):
         for domain, subdir, schema in WP.SITES:
             config = WP.vhost(domain, subdir)
             self.assertIn("ServerName " + domain, config)
@@ -131,7 +131,7 @@ class BeelinkWordPressTest(unittest.TestCase):
             self.assertNotIn("ProxyPass", config)
             self.assertNotIn("SSLEngine", config)
         with self.assertRaises(RuntimeError):
-            WP.vhost("wwwcopy.mxtracks.info", "mxdocs")
+            WP.vhost("invalid.example", "mxdocs")
 
     def test_relocates_query_monitor_link_without_touching_original(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -162,7 +162,7 @@ class BeelinkWordPressTest(unittest.TestCase):
         self.assertIn("define('WP_HOME', 'https://www.mxtracks.info/wordpress');", result)
         self.assertIn("define('WP_SITEURL', 'https://www.mxtracks.info/wordpress');", result)
         with self.assertRaisesRegex(RuntimeError, "Unexpected original WordPress URL"):
-            WP.patch_config(CONFIG.replace("dev.mxtracks.info", "wwwcopy.mxtracks.info"),
+            WP.patch_config(CONFIG.replace("dev.mxtracks.info", "invalid.example"),
                             "wordpress", "wp_test_123", "secret")
 
     def test_permissions_keep_credentials_private_and_do_not_follow_links(self):

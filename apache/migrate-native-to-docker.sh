@@ -4,8 +4,8 @@
 # Migrate native Apache + MySQL websites into the Docker Apache stack.
 #
 # Migrates:
-#   /srv/www/vhosts/dev.mxtracks  →  devcopy.mxtracks.info
-#   /srv/www/vhosts/mxdocs        →  wwwcopy.mxtracks.info
+#   /srv/www/vhosts/dev.mxtracks  →  dev.mxtracks.info
+#   /srv/www/vhosts/mxdocs        →  www.mxtracks.info
 #
 # Run directly on the server with the native stack (interactive session – sudo required).
 #
@@ -38,8 +38,8 @@ die() { log "ERROR: $*"; exit 1; }
 # NATIVE_DB_USER needs at least SELECT + LOCK TABLES + SHOW VIEW + TRIGGER
 # (standard WordPress user grants are sufficient for mysqldump).
 declare -a SITES=(
-  "/srv/www/vhosts/dev.mxtracks|dev.mxtracks|wordpress|wordpressuser|V€spa125|devcopy.mxtracks.info"
-  "/srv/www/vhosts/mxdocs|mxdocs|wordpress_mxtracks|wpuser_mxtracks|Us€r.vespa125|wwwcopy.mxtracks.info"
+  "/srv/www/vhosts/dev.mxtracks|dev.mxtracks|wordpress|wordpressuser|V€spa125|dev.mxtracks.info"
+  "/srv/www/vhosts/mxdocs|mxdocs|wordpress_mxtracks|wpuser_mxtracks|Us€r.vespa125|www.mxtracks.info"
 )
 
 log "================================================================"

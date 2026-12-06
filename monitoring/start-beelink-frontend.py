@@ -118,7 +118,7 @@ def blocked(path):
 """
 
 
-def vhosts(homeassistant_gateway=None, legacy_copy_sites=False, artifacts=False):
+def vhosts(homeassistant_gateway=None, artifacts=False):
     if homeassistant_gateway is not None:
         ipaddress.IPv4Address(homeassistant_gateway)
     text = """ServerName beelink-frontend
@@ -132,13 +132,7 @@ ProxyRequests Off
     </Location>
 </VirtualHost>
 """
-    sites = dict(SITES)
-    if legacy_copy_sites:
-        sites = dict(list(sites.items())[:-1] + [
-            ("wwwcopy.mxtracks.info", ("wwwcopy.mxtracks.info", "beelink-java-web-apache-1")),
-            ("devcopy.mxtracks.info", ("devcopy.mxtracks.info", "beelink-java-web-apache-1")),
-        ] + list(sites.items())[-1:])
-    for domain, (certificate, backend) in sites.items():
+    for domain, (certificate, backend) in SITES.items():
         text += f"""<VirtualHost *:80>
     ServerName {domain}
     Redirect permanent / https://{domain}/
@@ -157,8 +151,7 @@ ProxyRequests Off
     ErrorLog /var/log/apache2/{domain}-error.log
     CustomLog /var/log/apache2/{domain}-access.log combined
 """
-        if not legacy_copy_sites:
-            text += f"""    <If "%{{HTTP_HOST}} !~ m#(?i)^{re.escape(domain)}(?::443)?$#">
+        text += f"""    <If "%{{HTTP_HOST}} !~ m#(?i)^{re.escape(domain)}(?::443)?$#">
         Require all denied
     </If>
 """
@@ -328,12 +321,6 @@ def prepare(image, connect_homeassistant=False):
             (WORK / "vhosts/frontend.conf").write_text(text)
             print("Connected isolated read-only GitHub artifact service.", flush=True)
             return
-        if existing == config and existing_vhosts == vhosts(
-                settings["gateway"] if settings else None, legacy_copy_sites=True):
-            shutil.copy2(WORK / "vhosts/frontend.conf", WORK / "frontend-before-copy-retirement.conf")
-            (WORK / "vhosts/frontend.conf").write_text(text)
-            print("Removed retired copy-domain vhosts; original sites retained.", flush=True)
-            return
         if not (connect_homeassistant and existing == previous_config
                 and existing_vhosts == previous_vhosts):
             raise RuntimeError("Existing frontend configuration differs; inspect before retrying")
@@ -446,7 +433,6 @@ def verify(connect_homeassistant=False):
     apps.run(*COMPOSE, "exec", "-T", "frontend", "apache2ctl", "graceful")
     apps.run("docker", "compose", "-p", "beelink-java-web", "-f",
              str(apps.RUNTIME / "java-web/compose.json"), "stop", "apache")
-    (apps.RUNTIME / "java-web/copy-sites-retired").touch()
     container = apps.capture(*COMPOSE, "ps", "--quiet", "frontend")
     ip = apps.capture("docker", "inspect", "--format",
                       '{{(index .NetworkSettings.Networks "beelink-databases_isolated").IPAddress}}',
@@ -491,14 +477,6 @@ def verify(connect_homeassistant=False):
     for domain in SITES:
         if response(domain, "/", https=False)[1] != "301":
             raise RuntimeError("Missing HTTPS redirect: " + domain)
-    for domain in ("wwwcopy.mxtracks.info", "devcopy.mxtracks.info"):
-        status = apps.capture(
-            *COMPOSE, "exec", "-T", "frontend", "curl", "--silent", "--show-error",
-            "--max-time", "10", "--resolve", "www.mxtracks.info:443:127.0.0.1",
-            "-H", "Host: " + domain, "--output", "/dev/null", "--write-out", "%{http_code}",
-            "https://www.mxtracks.info/")
-        if status != "403":
-            raise RuntimeError("Retired copy hostname still serves content: " + domain)
     for route in PENDING:
         if route == "/github" and (apps.RUNTIME / "artifacts/prepared").is_file():
             continue

@@ -52,6 +52,7 @@ class IntranetStatusTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary, \
                 patch.object(STATUS, "DIRECTORY", Path(temporary)), \
                 patch.object(STATUS, "check_mount") as mount, \
+                patch.object(STATUS, "disk_report", return_value={"events": []}), \
                 patch.object(STATUS, "probe", side_effect=lambda check: {
                     "host": check[0], "name": check[1], "ok": True, "detail": "HTTP 200"}):
             STATUS.collect()
@@ -71,6 +72,7 @@ class IntranetStatusTest(unittest.TestCase):
                 patch.object(STATUS, "DIRECTORY", Path(temporary)), \
                 patch.object(STATUS, "CHECKS", (check,)), \
                 patch.object(STATUS, "check_mount"), \
+                patch.object(STATUS, "disk_report", return_value={"events": []}), \
                 patch.object(STATUS, "timestamp", side_effect=[
                     "2026-12-03T08:00:00+00:00", "2026-12-03T08:00:01+00:00",
                     "2026-12-03T08:01:00+00:00", "2026-12-03T08:01:01+00:00",
@@ -104,6 +106,36 @@ class IntranetStatusTest(unittest.TestCase):
             path.write_text('{"checks": "broken"}')
             with self.assertRaisesRegex(RuntimeError, "Invalid previous status report"):
                 STATUS.previous_successes(path)
+
+    def test_disk_report_reads_and_parses_journal_and_service_state(self):
+        messages = [
+            {"MESSAGE": "Disk activity detected after standby request",
+             "__REALTIME_TIMESTAMP": "1796288400000000",
+             "_SYSTEMD_UNIT": "beelink-backup-disk-idle.service"},
+            {"MESSAGE": "HDDIO\t8388640\t123\tworker\tWS",
+             "__REALTIME_TIMESTAMP": "1796288401000000",
+             "_SYSTEMD_UNIT": "beelink-backup-disk-trace.service"},
+            {"MESSAGE": "Monitoring verified backup HDD; idle timeout 300 seconds",
+             "__REALTIME_TIMESTAMP": "1796288402000000",
+             "_SYSTEMD_UNIT": "beelink-backup-disk-idle.service"},
+            {"MESSAGE": "Backup disk standby monitoring failed: OSError",
+             "__REALTIME_TIMESTAMP": "1796288403000000",
+             "_SYSTEMD_UNIT": "beelink-backup-disk-idle.service"},
+        ]
+        with patch.object(STATUS.subprocess, "run",
+                          return_value=subprocess.CompletedProcess([], 0, stdout="active\n")), \
+                patch.object(STATUS, "run",
+                             return_value=subprocess.CompletedProcess(
+                                 [], 0, stdout="\n".join(map(json.dumps, messages)))) as journal:
+            result = STATUS.disk_report()
+        self.assertEqual(result["trace_state"], "active")
+        self.assertEqual(result["idle_state"], "active")
+        self.assertFalse(result["truncated"])
+        self.assertEqual([event["kind"] for event in result["events"]],
+                         ["activity", "io", "unknown", "unknown"])
+        self.assertEqual(result["events"][1]["pid"], 123)
+        self.assertEqual(result["events"][1]["process"], "worker")
+        self.assertIn("5001", journal.call_args.args)
 
     def test_collection_refuses_symlink(self):
         with tempfile.TemporaryDirectory() as temporary:

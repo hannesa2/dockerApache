@@ -17,12 +17,46 @@
     .ok { color: #146c2e; font-weight: 600; }
     .error { color: #ad1b1b; font-weight: 600; }
     .unknown { color: #735600; font-weight: 600; }
+    .chart-wrap { overflow-x: auto; }
+    #disk-chart { display: block; width: 100%; min-width: 700px; height: 190px; }
+    #disk-chart text { font: 13px system-ui, sans-serif; fill: #334155; }
+    #disk-chart [role="button"] { cursor: pointer; }
+    #disk-chart [role="button"]:focus { outline: 2px solid #0757a6; }
+    #disk-events { min-width: 600px; }
+    #disk-event-details summary { cursor: pointer; color: #0757a6; font-weight: 600; }
   </style>
 </head>
 <body>
 <main>
   <p><a href="/">← Intranet-Übersicht</a></p>
   <h1>Live-Status der Dienste</h1>
+  <section aria-labelledby="disk-heading">
+    <h2 id="disk-heading">Backup-HDD: Aktivität der letzten 24 Stunden</h2>
+    <p id="disk-summary" class="unknown" role="status">HDD-Protokoll wird geladen …</p>
+    <p class="note">Die Treppe zeigt den zuletzt protokollierten Zustand: 1 = Aktivität
+      erkannt, 0 = Standby-Befehl angenommen. Eine Lücke bedeutet, dass der Zustand
+      nicht bekannt ist, z. B. vor dem ersten Ereignis im Zeitraum oder nach einem
+      Neustart der Überwachung. Die Linie zeigt weder
+      tatsächlichen Motorstillstand noch lückenlose Messungen. Ein angenommener
+      Standby-Befehl beweist keinen physischen Stillstand. Block-I/O sind vom Kernel
+      registrierte Lese-, Schreib- oder andere Blockzugriffe; die Punkte darunter
+      ändern den Zustand der Treppe nicht. Antippen oder Anklicken zeigt Details.
+      Block-I/O nennt den Prozesskontext; insbesondere bei verschlüsselten oder
+      verzögerten Schreibzugriffen kann das ein Kernel-Worker statt des Verursachers sein.
+      Gleiche Prozess-/Geräte-/Operation-Kombinationen werden pro Minutenintervall zusammengefasst.</p>
+    <div class="chart-wrap"><svg id="disk-chart" viewBox="0 0 1000 190" role="group"
+      aria-label="Treppe des protokollierten HDD-Zustands und Block-I/O-Ereignisse"></svg></div>
+    <p id="disk-detail" class="note" role="status">Ereignis antippen oder anklicken für Details.</p>
+    <details id="disk-event-details">
+      <summary>HDD-Ereignisse anzeigen</summary>
+      <div class="table-wrap">
+        <table id="disk-events">
+          <thead><tr><th scope="col">Zeit</th><th scope="col">Ereignis</th><th scope="col">Prozesskontext</th></tr></thead>
+          <tbody id="disk-results"></tbody>
+        </table>
+      </div>
+    </details>
+  </section>
   <p id="summary" class="unknown" role="status">Status wird geladen …</p>
   <p class="note">Prüfung vom beelink aus, normalerweise alle 30 Sekunden. Erreichbar bedeutet
     eine passende HTTP-Antwort, nicht dass alle Funktionen oder Anmeldungen geprüft wurden.
@@ -42,9 +76,113 @@
 <script>
   const summary = document.getElementById("summary");
   const results = document.getElementById("results");
+  const diskSummary = document.getElementById("disk-summary");
+  const diskChart = document.getElementById("disk-chart");
+  const diskResults = document.getElementById("disk-results");
+  const diskDetail = document.getElementById("disk-detail");
   function formatTime(value) {
     const time = value ? Date.parse(value) : NaN;
     return Number.isFinite(time) ? new Date(time).toLocaleString("de-DE") : "Unbekannt";
+  }
+  function chartElement(name, attributes, text) {
+    const element = document.createElementNS("http://www.w3.org/2000/svg", name);
+    for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value);
+    if (text !== undefined) element.textContent = text;
+    diskChart.appendChild(element);
+    return element;
+  }
+  async function refreshDisk() {
+    try {
+      const response = await fetch("/disk-status.json", {cache: "no-store"});
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const data = await response.json();
+      if (data.error) throw new Error(data.error);
+      const end = Date.parse(data.checked_at);
+      if (!Number.isFinite(end) || !Array.isArray(data.events)) throw new Error("Ungültige HDD-Daten");
+      const stale = Date.now() - end > 90000 || Date.now() - end < -30000;
+      const traceActive = data.trace_state === "active";
+      const idleActive = data.idle_state === "active";
+      diskSummary.className = stale || !traceActive || !idleActive || data.truncated ? "unknown" : "ok";
+      diskSummary.textContent = `${stale ? "Veraltet – " : ""}Stand: ${formatTime(data.checked_at)}. ` +
+        `HDD-Überwachung: ${idleActive ? "aktiv" : `nicht aktiv (${data.idle_state || "unbekannt"})`}. ` +
+        `Block-I/O-Trace-Dienst: ${traceActive ? "aktiv" : `nicht aktiv (${data.trace_state})`}.` +
+        (data.truncated ? " Protokoll begrenzt: ältere Ereignisse fehlen." : "");
+      diskChart.replaceChildren();
+      const lanes = {
+        activity: {y: 35, label: "1 – Aktivität erkannt", color: "#b45309"},
+        standby: {y: 95, label: "0 – Standby-Befehl", color: "#2563eb"},
+        unknown: {label: "Zustand unbekannt"},
+        io: {y: 135, label: "Block-I/O", color: "#b91c1c"}
+      };
+      for (const lane of [lanes.activity, lanes.standby, lanes.io]) {
+        chartElement("text", {x: 0, y: lane.y + 4}, lane.label);
+        chartElement("line", {x1: 165, x2: 985, y1: lane.y, y2: lane.y, stroke: "#dce2e8"});
+      }
+      const start = end - 24 * 60 * 60 * 1000;
+      const xAt = time => 165 + 820 * (time - start) / (end - start);
+      for (let hour = 0; hour <= 24; hour += 6) {
+        const x = 165 + 820 * hour / 24;
+        chartElement("text", {x, y: 175, "text-anchor": hour === 0 ? "start" : hour === 24 ? "end" : "middle"},
+          new Date(start + hour * 3600000).toLocaleTimeString("de-DE", {hour: "2-digit", minute: "2-digit"}));
+      }
+      diskResults.replaceChildren();
+      const valid = data.events.filter(event => lanes[event.kind] && Number.isFinite(Date.parse(event.time))
+        && Date.parse(event.time) >= start && Date.parse(event.time) <= end)
+        .sort((a, b) => Date.parse(a.time) - Date.parse(b.time));
+      const states = valid.filter(event => event.kind !== "io");
+      let state = "unknown";
+      let position = start;
+      for (const event of states) {
+        const time = Date.parse(event.time);
+        const previous = lanes[state];
+        const next = lanes[event.kind];
+        if (state !== "unknown") {
+          chartElement("line", {x1: xAt(position), x2: xAt(time), y1: previous.y, y2: previous.y,
+            stroke: previous.color, "stroke-width": 3});
+        }
+        if (state !== "unknown" && event.kind !== "unknown") {
+          chartElement("line", {x1: xAt(time), x2: xAt(time), y1: previous.y, y2: next.y,
+            stroke: "#64748b", "stroke-width": 2});
+        }
+        state = event.kind;
+        position = time;
+      }
+      const current = lanes[state];
+      if (state !== "unknown") {
+        chartElement("line", {x1: xAt(position), x2: xAt(end), y1: current.y, y2: current.y,
+          stroke: current.color, "stroke-width": 3});
+      }
+      for (const event of valid) {
+        if (event.kind === "unknown") continue;
+        const time = Date.parse(event.time);
+        const lane = lanes[event.kind];
+        const detail = `${formatTime(event.time)}: ${lane.label}` + (event.kind === "io"
+          ? ` – ${event.process} (PID ${event.pid}, ${event.operation}, Gerät ${event.device >> 20}:${event.device & 1048575})` : "");
+        const dot = chartElement("circle", {cx: xAt(time), cy: lane.y, r: 5, fill: lane.color,
+          tabindex: 0, role: "button", "aria-label": detail});
+        const showDetail = () => { diskDetail.textContent = detail; };
+        dot.addEventListener("click", showDetail);
+        dot.addEventListener("keydown", key => {
+          if (key.key === "Enter" || key.key === " ") { key.preventDefault(); showDetail(); }
+        });
+        const title = document.createElementNS("http://www.w3.org/2000/svg", "title");
+        title.textContent = detail;
+        dot.appendChild(title);
+      }
+      for (const event of valid.slice(-40).reverse()) {
+        const row = diskResults.insertRow();
+        row.insertCell().textContent = formatTime(event.time);
+        row.insertCell().textContent = lanes[event.kind].label;
+        row.insertCell().textContent = event.kind === "io"
+          ? `${event.process} (PID ${event.pid}, ${event.operation}, Gerät ${event.device >> 20}:${event.device & 1048575})`
+          : "–";
+      }
+    } catch (error) {
+      diskSummary.className = "error";
+      diskSummary.textContent = `HDD-Protokoll nicht verfügbar: ${error.message}`;
+      diskChart.replaceChildren();
+      diskResults.replaceChildren();
+    }
   }
   async function refresh() {
     try {
@@ -84,7 +222,9 @@
     }
   }
   refresh();
+  refreshDisk();
   setInterval(refresh, 15000);
+  setInterval(refreshDisk, 15000);
 </script>
 </body>
 </html>

@@ -154,8 +154,7 @@ def preflight(allow_stopped_recreation=False):
             or RUNTIME.stat().st_mode & 0o077):
         raise RuntimeError("Expected private root-owned runtime")
     for report in ("frontend/frontend-report.json", "wordpress/wordpress-report.json",
-                   "artifacts/artifacts-report.json", "dns/dns-report.json",
-                   "java-web/copy-sites-retired"):
+                   "artifacts/artifacts-report.json", "dns/dns-report.json"):
         if not (RUNTIME / report).is_file():
             raise RuntimeError("Complete existing staging checks first: " + report)
     for project, path, services in STACKS:

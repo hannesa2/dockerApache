@@ -108,10 +108,9 @@ class BeelinkJavaWebTest(unittest.TestCase):
         self.assertIn("public.tracks", WEB.JDBC_PROBE)
         self.assertNotIn("disabledAlgorithms", command)
 
-    def test_retired_copy_apache_is_not_started_or_verified(self):
+    def test_apache_is_not_started_or_reported_as_migrated(self):
         with tempfile.TemporaryDirectory() as temporary:
             work = Path(temporary)
-            (work / "copy-sites-retired").touch()
             deployments = {"outcome": "success", "result": {
                 name: {"enabled": True, "status": "OK"}
                 for name in ("camera-rs.war", "jboss-kitchensink.war")}}
@@ -119,13 +118,11 @@ class BeelinkJavaWebTest(unittest.TestCase):
                     patch.object(WEB.apps, "run") as run, \
                     patch.object(WEB.apps, "wait_http"), \
                     patch.object(WEB.apps, "capture", return_value=json.dumps(deployments)), \
-                    patch.object(WEB, "verify_jdbc"), \
-                    patch.object(WEB, "verify_copy_sites") as copy_sites:
+                    patch.object(WEB, "verify_jdbc"):
                 WEB.verify()
             self.assertEqual(run.call_args_list[0].args,
                              (*WEB.COMPOSE, "up", "-d", "glassfish", "wildfly"))
-            copy_sites.assert_not_called()
-            self.assertIn("Copy sites retired",
+            self.assertIn("Disabled",
                           json.loads((work / "java-web-report.json").read_text())["apache"])
 
 

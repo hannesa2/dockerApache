@@ -21,6 +21,33 @@ systemctl status beelink-backup-disk-idle.service --no-pager
 journalctl -u beelink-backup-disk-idle.service --no-pager -n 50
 ```
 
+Die optionale Block-I/O-Aufzeichnung und die Zeitleiste auf
+`http://beelink/status.html` zeigen erkannte Aktivität und angenommene
+Standby-Befehle der letzten 24 Stunden als Treppenlinie. Lücken kennzeichnen
+unbekannte Zeiträume; die Linie ist keine kontinuierliche Messung des
+physischen Laufwerkszustands. Block-I/O-Punkte kennzeichnen einzelne vom Kernel
+beobachtete Blockzugriffe und beeinflussen die Treppe nicht. Der zusätzliche Dienst beobachtet nur
+die verifizierte WD-HDD und das zugehörige verschlüsselte Blockgerät; er liest
+keine Daten von der HDD. Ereignisse gleicher Prozess-/Geräte-/Operation-
+Kombination werden pro festem Minutenintervall zusammengefasst. Prozessnamen und
+PIDs sind im LAN sichtbar. Der Prozesskontext kann bei asynchronem I/O oder
+dm-crypt ein Kernel-Worker statt des ursprünglichen Verursachers sein. Das
+Diagramm misst weder den tatsächlichen Stillstand noch den Stromverbrauch.
+Die Aufbewahrung hängt vom Systemjournal ab; begrenzte oder fehlende Daten
+und ein ausgefallener Trace-Dienst werden angezeigt.
+
+Auf beelink interaktiv als Administrator aus dem aktuellen Checkout:
+
+```bash
+sudo bash monitoring/install-beelink-backup-disk-trace.sh
+sudo python3 monitoring/beelink-intranet-status.py --install
+systemctl status beelink-backup-disk-trace.service --no-pager
+```
+
+Die Installation des Trace-Dienstes verweigert das Überschreiben bereits
+vorhandener Dateien. Sie benötigt `bpftrace` und Kernel-Tracepoints; bei
+geänderter Gerätezuordnung startet systemd den Trace-Dienst erneut.
+
 ## macOS mit OrbStack
 
 OrbStack stellt die Docker-kompatible CLI bereit. Die bestehenden Compose-Dateien
