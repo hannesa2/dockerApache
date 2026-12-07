@@ -29,6 +29,14 @@ PREVIOUS_PAGE_SHA256 = {
 }
 MAC = "192.168.178.70"
 BEELINK = "192.168.178.142"
+JOB_STATE = Path("/var/lib/beelink-jobs")
+MIRROR_JOBS = (
+    ("apache", "WordPress"),
+    ("gitlab", "GitLab Standby-Backup"),
+    ("owncloud", "ownCloud"),
+    ("mxserver", "MXServer"),
+    ("matomo", "Matomo"),
+)
 SERVICE = """[Unit]
 Description=Collect beelink intranet endpoint status
 After=network-online.target
@@ -130,6 +138,29 @@ def atomic_write(path, text):
 
 def timestamp():
     return dt.datetime.now(dt.timezone.utc).isoformat()
+
+
+def mirror_report(checked_at):
+    jobs = []
+    for job, name in MIRROR_JOBS:
+        entry = {"name": name, "result": "UNKNOWN", "finished": None}
+        try:
+            path = JOB_STATE / (job + ".json")
+            if path.is_symlink():
+                raise ValueError("report is a symlink")
+            report = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(report, dict) or report.get("job") != job:
+                raise ValueError("invalid job identity")
+            if report.get("result") not in ("SUCCESS", "FAILED"):
+                raise ValueError("invalid result")
+            finished = dt.datetime.fromisoformat(report["finished"])
+            if finished.tzinfo is None or finished.utcoffset() is None:
+                raise ValueError("timestamp has no timezone")
+            entry.update(result=report["result"], finished=report["finished"])
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            print(f"Mirror job status unavailable for {job}: {error}", flush=True)
+        jobs.append(entry)
+    return {"checked_at": checked_at, "jobs": jobs}
 
 
 def previous_successes(path):
@@ -248,6 +279,8 @@ def collect():
     report = {"checked_at": timestamp(), "checks": checks}
     check_mount()
     atomic_write(DIRECTORY / "status.json", json.dumps(report, ensure_ascii=False) + "\n")
+    mirror = mirror_report(report["checked_at"])
+    atomic_write(DIRECTORY / "mirror-status.json", json.dumps(mirror, ensure_ascii=False) + "\n")
     try:
         disk = disk_report()
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:

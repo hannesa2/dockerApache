@@ -427,9 +427,14 @@ success times persist across collector runs and are unknown until a success
 has been observed; pre-existing successful snapshot entries are migrated.
 Service names link to the actual probe target; browser DNS and network access
 can differ from the collector's view.
-Database and backup-job health remain in the existing monitors. The page and
-its status data are unauthenticated on the intranet virtual host; they expose
-service names and reachability to anyone who can reach that virtual host.
+The inventory page also shows the last completed WordPress, GitLab standby
+backup, ownCloud, MXServer and Matomo mirror job results, with completion times.
+Results older than 30 hours are marked stale; missing or invalid reports are
+unknown. The GitLab job reports transfer of the standby backup, not a verified
+restore. Other database, backup and job health remain in the existing monitors.
+The pages and their status data are unauthenticated on the intranet virtual host;
+they expose service names, reachability and mirror job results to anyone who can
+reach that virtual host.
 To diagnose the collector use
 `sudo journalctl -u beelink-intranet-status.service --no-pager`.
 

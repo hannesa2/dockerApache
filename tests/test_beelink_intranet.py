@@ -31,7 +31,9 @@ class IntranetTest(unittest.TestCase):
         self.assertIn("ServerName beelink\n", PAGE.CONFIG)
         self.assertIn('href="/status.html"', PAGE.HTML)
         self.assertNotIn("ServerAlias *", PAGE.CONFIG)
-        self.assertEqual(PAGE.HTML.count("<table>"), 1)
+        self.assertEqual(PAGE.HTML.count("<table>"), 2)
+        self.assertIn('id="mirror-results"', PAGE.HTML)
+        self.assertIn('fetch("/mirror-status.json"', PAGE.HTML)
         self.assertIn("beelink &ndash; Einstiegspunkt und Kommentar", PAGE.HTML)
         self.assertIn("mac2016 &ndash; Einstiegspunkt und Kommentar", PAGE.HTML)
         for rows in PAGE.INVENTORY.values():

@@ -1,5 +1,7 @@
 import importlib.util
 import json
+import contextlib
+import io
 from pathlib import Path
 import subprocess
 import tempfile
@@ -65,6 +67,40 @@ class IntranetStatusTest(unittest.TestCase):
                              [check[2] for check in STATUS.CHECKS])
             self.assertEqual(mount.call_count, 2)
             self.assertEqual((Path(temporary) / "status.json").stat().st_mode & 0o777, 0o644)
+            mirror = json.loads((Path(temporary) / "mirror-status.json").read_text())
+            self.assertEqual(mirror["checked_at"], report["checked_at"])
+            self.assertEqual(len(mirror["jobs"]), len(STATUS.MIRROR_JOBS))
+
+    def test_mirror_report_reads_results_and_handles_missing_or_invalid_reports(self):
+        with tempfile.TemporaryDirectory() as temporary, \
+                patch.object(STATUS, "JOB_STATE", Path(temporary)), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            root = Path(temporary)
+            (root / "apache.json").write_text(json.dumps({
+                "job": "apache", "result": "FAILED",
+                "finished": "2026-12-07T03:05:18+01:00", "error": "private details"}))
+            (root / "gitlab.json").write_text(json.dumps({
+                "job": "gitlab", "result": "SUCCESS",
+                "finished": "2026-12-07T03:15:00+01:00"}))
+            (root / "owncloud.json").write_text("{invalid")
+            (root / "mxserver.json").write_text(json.dumps({
+                "job": "mxserver", "result": "SUCCESS",
+                "finished": "2026-12-07T04:30:00"}))
+            (root / "matomo.json").symlink_to(root / "gitlab.json")
+            report = STATUS.mirror_report("2026-12-07T05:00:00+01:00")
+            self.assertEqual([job["result"] for job in report["jobs"]],
+                             ["FAILED", "SUCCESS", "UNKNOWN", "UNKNOWN", "UNKNOWN"])
+            self.assertEqual(report["jobs"][0]["finished"], "2026-12-07T03:05:18+01:00")
+            self.assertNotIn("private details", json.dumps(report))
+            self.assertIn("Mirror job status unavailable for owncloud", output.getvalue())
+
+    def test_missing_mirror_reports_are_unknown(self):
+        with tempfile.TemporaryDirectory() as temporary, \
+                patch.object(STATUS, "JOB_STATE", Path(temporary)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            report = STATUS.mirror_report("2026-12-07T05:00:00+01:00")
+            self.assertTrue(all(job["result"] == "UNKNOWN" and job["finished"] is None
+                                for job in report["jobs"]))
 
     def test_collection_preserves_last_success_across_failure_and_recovery(self):
         check = STATUS.CHECKS[0]

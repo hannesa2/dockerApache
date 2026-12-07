@@ -130,6 +130,9 @@ def render_page():
     tbody th { width: 18%; }
     a { color: #0757a6; overflow-wrap: anywhere; }
     .note, .comment { color: #475569; }
+    .ok { color: #146c2e; font-weight: 600; }
+    .error { color: #ad1b1b; font-weight: 600; }
+    .unknown { color: #735600; font-weight: 600; }
   </style>
 </head>
 <body>
@@ -140,6 +143,19 @@ def render_page():
   muss die DNS-Auflösung zum jeweiligen Host passen; insbesondere im WLAN kann
   eine abweichende DNS-Auflösung den Zugriff verhindern. Direkte Java-Ports sind
   auf das vertrauenswürdige LAN beschränkt.</p>
+  <section aria-labelledby="mirror-heading">
+    <h2 id="mirror-heading">Letzte Spiegelung nach mac2016</h2>
+    <p id="mirror-summary" class="unknown" role="status">Synchronisationsstatus wird geladen …</p>
+    <p class="note">Ergebnis des letzten abgeschlossenen Jobs, nicht die aktuelle
+    Verfügbarkeit des Spiegels. Läufe über 30 Stunden alt sind veraltet. GitLab
+    bezeichnet die Übertragung des Standby-Backups, keine geprüfte Wiederherstellung.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th scope="col">Job</th><th scope="col">Letztes Ergebnis</th>
+        <th scope="col">Abgeschlossen</th></tr></thead>
+      <tbody id="mirror-results"></tbody>
+    </table></div>
+  </section>
+  <h2>Dienste</h2>
   <div class="table-wrap"><table>
     <thead><tr><th scope="col">Dienst</th>
       <th scope="col">beelink &ndash; Einstiegspunkt und Kommentar</th>
@@ -149,6 +165,51 @@ def render_page():
     </tbody>
   </table></div>
 </main>
+<script>
+  async function refreshMirror() {
+    const summary = document.getElementById("mirror-summary");
+    const results = document.getElementById("mirror-results");
+    try {
+      const response = await fetch("/mirror-status.json", {cache: "no-store"});
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const data = await response.json();
+      const checked = Date.parse(data.checked_at);
+      if (!Number.isFinite(checked) || !Array.isArray(data.jobs) || !data.jobs.length)
+        throw new Error("Ungültige Statusdaten");
+      const age = Date.now() - checked;
+      const stale = age > 90000 || age < -30000;
+      summary.className = stale ? "unknown" : "ok";
+      summary.textContent = `${stale ? "Veraltet – " : ""}Status abgerufen: ${new Date(checked).toLocaleString("de-DE")}`;
+      results.replaceChildren();
+      for (const job of data.jobs) {
+        const row = results.insertRow();
+        row.insertCell().textContent = job.name;
+        const state = row.insertCell();
+        const finished = Date.parse(job.finished);
+        const jobAge = Date.now() - finished;
+        const old = !Number.isFinite(finished) || jobAge > 30 * 3600000 || jobAge < -30000;
+        if (stale || !["SUCCESS", "FAILED"].includes(job.result) || !Number.isFinite(finished)) {
+          state.className = "unknown";
+          state.textContent = stale ? "Statusdaten veraltet" : "Unbekannt";
+        } else if (job.result === "FAILED") {
+          state.className = "error";
+          state.textContent = `Fehlgeschlagen${old ? " (veraltet)" : ""}`;
+        } else {
+          state.className = old ? "unknown" : "ok";
+          state.textContent = old ? "Erfolgreich (veraltet)" : "Erfolgreich";
+        }
+        row.insertCell().textContent = Number.isFinite(finished)
+          ? new Date(finished).toLocaleString("de-DE") : "Unbekannt";
+      }
+    } catch (error) {
+      summary.className = "error";
+      summary.textContent = `Synchronisationsstatus nicht verfügbar: ${error.message}`;
+      results.replaceChildren();
+    }
+  }
+  refreshMirror();
+  setInterval(refreshMirror, 15000);
+</script>
 </body>
 </html>
 """
@@ -208,6 +269,8 @@ def update_page(directory, config):
     previous = page.read_text(encoding="utf-8")
     previous_digest = hashlib.sha256(previous.encode("utf-8")).hexdigest()
     known_digests = {
+        "77f2b1850f74bc52f750a10dfc878c804b2f514d22c101a9c4bd3014ba4c5a80",
+        "34f70b0d3b999a13d47c7b911676c0cc10de9f86614ebcc3a1df0024a05b94f0",
         "2f5b202d3fb01f9e55a780ae93a12ebd15da74da490528c11e8e55fdba3a381c",
         "c08a7efafe62503ace51553061dbddd7743adab63390eb1f7c45e025e8ba7601",
         "2f869d04c484350a88f17586a326bf157a819e133992cfdf57651938f298296a",
