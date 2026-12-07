@@ -92,6 +92,15 @@ INVENTORY = {
     ),
 }
 
+MIRROR_SERVICES = {
+    "WordPress www": "WordPress",
+    "WordPress dev": "WordPress",
+    "Matomo": "Matomo",
+    "ownCloud": "ownCloud",
+    "MXServer / GlassFish": "MXServer",
+    "GitLab": "GitLab Standby-Backup",
+}
+
 
 def render_page():
     by_host = {host: {name: (url, note) for name, url, note in rows}
@@ -99,17 +108,23 @@ def render_page():
     names = list(dict.fromkeys(name for rows in INVENTORY.values()
                                for name, _url, _note in rows))
 
-    def cell(entry):
+    def cell(entry, mirror_job=None):
         if entry is None:
-            return "<td>&mdash;</td>"
-        url, note = entry
-        urls = (url,) if isinstance(url, str) else (url or ())
-        link = "".join(f'<a href="{html.escape(item, quote=True)}">'
-                       f'{html.escape(item)}</a><br>' for item in urls)
-        return f'<td>{link}<span class="comment">{html.escape(note)}</span></td>'
+            content = "&mdash;"
+        else:
+            url, note = entry
+            urls = (url,) if isinstance(url, str) else (url or ())
+            link = "".join(f'<a href="{html.escape(item, quote=True)}">'
+                           f'{html.escape(item)}</a><br>' for item in urls)
+            content = f'{link}<span class="comment">{html.escape(note)}</span>'
+        if mirror_job:
+            content += (f'<span class="mirror-status" data-mirror-job="'
+                        f'{html.escape(mirror_job, quote=True)}" role="status">'
+                        "Synchronisierung wird geladen …</span>")
+        return f"<td>{content}</td>"
 
     rows = [f'<tr><th scope="row">{html.escape(name)}</th>'
-            + cell(by_host["beelink"].get(name))
+            + cell(by_host["beelink"].get(name), MIRROR_SERVICES.get(name))
             + cell(by_host["mac2016"].get(name)) + "</tr>" for name in names]
     return """<!doctype html>
 <html lang="de">
@@ -133,6 +148,7 @@ def render_page():
     .ok { color: #146c2e; font-weight: 600; }
     .error { color: #ad1b1b; font-weight: 600; }
     .unknown { color: #735600; font-weight: 600; }
+    .mirror-status { display: block; margin-top: .4rem; }
   </style>
 </head>
 <body>
@@ -143,22 +159,14 @@ def render_page():
   muss die DNS-Auflösung zum jeweiligen Host passen; insbesondere im WLAN kann
   eine abweichende DNS-Auflösung den Zugriff verhindern. Direkte Java-Ports sind
   auf das vertrauenswürdige LAN beschränkt.</p>
-  <section aria-labelledby="mirror-heading">
-    <h2 id="mirror-heading">Letzte Spiegelung nach mac2016</h2>
-    <p id="mirror-summary" class="unknown" role="status">Synchronisationsstatus wird geladen …</p>
-    <p class="note">Ergebnis des letzten abgeschlossenen Jobs, nicht die aktuelle
-    Verfügbarkeit des Spiegels. Läufe über 30 Stunden alt sind veraltet. GitLab
-    bezeichnet die Übertragung des Standby-Backups, keine geprüfte Wiederherstellung.</p>
-    <div class="table-wrap"><table>
-      <thead><tr><th scope="col">Job</th><th scope="col">Letztes Ergebnis</th>
-        <th scope="col">Abgeschlossen</th></tr></thead>
-      <tbody id="mirror-results"></tbody>
-    </table></div>
-  </section>
   <h2>Dienste</h2>
+  <p class="note">Bei gespiegelten Diensten steht in der Spalte beelink das Ergebnis
+  und der Zeitstempel des letzten abgeschlossenen Synchronisationsjobs. WordPress
+  gilt für www und dev. Läufe über 30 Stunden alt sind veraltet; GitLab bezeichnet
+  die Übertragung des Standby-Backups, keine geprüfte Wiederherstellung.</p>
   <div class="table-wrap"><table>
     <thead><tr><th scope="col">Dienst</th>
-      <th scope="col">beelink &ndash; Einstiegspunkt und Kommentar</th>
+      <th scope="col">beelink</th>
       <th scope="col">mac2016 &ndash; Einstiegspunkt und Kommentar</th></tr></thead>
     <tbody>
 """ + "\n".join(rows) + """
@@ -167,44 +175,42 @@ def render_page():
 </main>
 <script>
   async function refreshMirror() {
-    const summary = document.getElementById("mirror-summary");
-    const results = document.getElementById("mirror-results");
+    const statuses = document.querySelectorAll("[data-mirror-job]");
     try {
       const response = await fetch("/mirror-status.json", {cache: "no-store"});
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const data = await response.json();
       const checked = Date.parse(data.checked_at);
-      if (!Number.isFinite(checked) || !Array.isArray(data.jobs) || !data.jobs.length)
+      if (!Number.isFinite(checked) || !Array.isArray(data.jobs))
         throw new Error("Ungültige Statusdaten");
       const age = Date.now() - checked;
       const stale = age > 90000 || age < -30000;
-      summary.className = stale ? "unknown" : "ok";
-      summary.textContent = `${stale ? "Veraltet – " : ""}Status abgerufen: ${new Date(checked).toLocaleString("de-DE")}`;
-      results.replaceChildren();
-      for (const job of data.jobs) {
-        const row = results.insertRow();
-        row.insertCell().textContent = job.name;
-        const state = row.insertCell();
-        const finished = Date.parse(job.finished);
-        const jobAge = Date.now() - finished;
-        const old = !Number.isFinite(finished) || jobAge > 30 * 3600000 || jobAge < -30000;
-        if (stale || !["SUCCESS", "FAILED"].includes(job.result) || !Number.isFinite(finished)) {
-          state.className = "unknown";
-          state.textContent = stale ? "Statusdaten veraltet" : "Unbekannt";
+      const jobs = new Map(data.jobs.map(job => [job.name, job]));
+      for (const status of statuses) {
+        const job = jobs.get(status.dataset.mirrorJob);
+        const finished = Date.parse(job?.finished);
+        const hasResult = ["SUCCESS", "FAILED"].includes(job?.result);
+        const old = !Number.isFinite(finished) || Date.now() - finished > 30 * 3600000
+          || Date.now() - finished < -30000;
+        if (stale || !hasResult || !Number.isFinite(finished)) {
+          status.className = "mirror-status unknown";
         } else if (job.result === "FAILED") {
-          state.className = "error";
-          state.textContent = `Fehlgeschlagen${old ? " (veraltet)" : ""}`;
+          status.className = "mirror-status error";
         } else {
-          state.className = old ? "unknown" : "ok";
-          state.textContent = old ? "Erfolgreich (veraltet)" : "Erfolgreich";
+          status.className = `mirror-status ${old ? "unknown" : "ok"}`;
         }
-        row.insertCell().textContent = Number.isFinite(finished)
-          ? new Date(finished).toLocaleString("de-DE") : "Unbekannt";
+        const result = job?.result === "SUCCESS" ? "Erfolgreich"
+          : job?.result === "FAILED" ? "Fehlgeschlagen" : "Unbekannt";
+        const time = Number.isFinite(finished)
+          ? new Date(finished).toLocaleString("de-DE") : "Zeitpunkt unbekannt";
+        status.textContent = `${result}${old ? " (veraltet)" : ""} – ${time}`
+          + (stale ? " (Statusdaten veraltet)" : "");
       }
     } catch (error) {
-      summary.className = "error";
-      summary.textContent = `Synchronisationsstatus nicht verfügbar: ${error.message}`;
-      results.replaceChildren();
+      for (const status of statuses) {
+        status.className = "mirror-status error";
+        status.textContent = `Synchronisierungsstatus nicht verfügbar: ${error.message}`;
+      }
     }
   }
   refreshMirror();
@@ -269,6 +275,8 @@ def update_page(directory, config):
     previous = page.read_text(encoding="utf-8")
     previous_digest = hashlib.sha256(previous.encode("utf-8")).hexdigest()
     known_digests = {
+        "ab0638172f762242cb44f23b1d2ff19bab0d25ec2933925e55cd15ba0d5282aa",
+        "f2150273911eca1b1e326ead3db5eb4b6b0c879824285ee9f48b1a2a41ef1ec1",
         "77f2b1850f74bc52f750a10dfc878c804b2f514d22c101a9c4bd3014ba4c5a80",
         "34f70b0d3b999a13d47c7b911676c0cc10de9f86614ebcc3a1df0024a05b94f0",
         "2f5b202d3fb01f9e55a780ae93a12ebd15da74da490528c11e8e55fdba3a381c",

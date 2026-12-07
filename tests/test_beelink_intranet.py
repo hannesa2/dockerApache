@@ -31,11 +31,18 @@ class IntranetTest(unittest.TestCase):
         self.assertIn("ServerName beelink\n", PAGE.CONFIG)
         self.assertIn('href="/status.html"', PAGE.HTML)
         self.assertNotIn("ServerAlias *", PAGE.CONFIG)
-        self.assertEqual(PAGE.HTML.count("<table>"), 2)
-        self.assertIn('id="mirror-results"', PAGE.HTML)
+        self.assertEqual(PAGE.HTML.count("<table>"), 1)
+        self.assertNotIn("Letzte Spiegelung nach mac2016", PAGE.HTML)
+        self.assertNotIn('id="mirror-results"', PAGE.HTML)
         self.assertIn('fetch("/mirror-status.json"', PAGE.HTML)
-        self.assertIn("beelink &ndash; Einstiegspunkt und Kommentar", PAGE.HTML)
+        self.assertIn("<th scope=\"col\">beelink</th>", PAGE.HTML)
+        self.assertNotIn("beelink &ndash; Einstiegspunkt und Kommentar", PAGE.HTML)
         self.assertIn("mac2016 &ndash; Einstiegspunkt und Kommentar", PAGE.HTML)
+        for service, job in PAGE.MIRROR_SERVICES.items():
+            row = next(row for row in PAGE.HTML.splitlines()
+                       if f'<th scope="row">{service}</th>' in row)
+            self.assertIn(f'data-mirror-job="{job}"', row)
+        self.assertIn("data-mirror-job=\"WordPress\"", PAGE.HTML)
         for rows in PAGE.INVENTORY.values():
             for name, url, _note in rows:
                 self.assertIn(name, PAGE.HTML)
