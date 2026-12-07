@@ -1,0 +1,20 @@
+[Unit]
+Description=Separate genealogy development WordPress and database
+Requires=docker.service beelink-production.service daten.mount
+After=docker.service beelink-production.service daten.mount
+BindsTo=docker.service daten.mount
+PartOf=beelink-production.service
+RequiresMountsFor=/daten
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+UMask=0077
+ExecStart=/usr/bin/bash /usr/local/libexec/beelink-genealogie-stack/genealogie.sh start
+ExecStop=/usr/bin/bash /usr/local/libexec/beelink-genealogie-stack/genealogie.sh stop
+TimeoutStartSec=10min
+TimeoutStopSec=8min
+
+[Install]
+WantedBy=multi-user.target
+WantedBy=beelink-production.service

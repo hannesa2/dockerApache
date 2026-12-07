@@ -379,7 +379,9 @@ The sleep request is held if any required work fails or is still running.
 A detected wake/start failure is logged to `~/Library/Logs/mac2016-night-wake.log`
 and triggers a failure email. After a reboot, the GUI user must log in again.
 The beelink hourly monitor accepts mac2016 being offline only after a successful
-post-jobs sleep request has been recorded.
+post-jobs sleep request has been recorded. The installed monitor limits each
+remote availability check to five minutes so an unresponsive Docker check
+does not hold the lifecycle lock indefinitely.
 Install the beelink side from its staged repository checkout with
 `sudo python3 monitoring/install-mac2016-night-schedule.py`. It reloads systemd
 unit definitions without restarting services, restarts only the three affected
@@ -470,6 +472,58 @@ consistently while plain text remains unchanged.
 Rerun `monitoring/install-mac2016-monitor.sh` as `hannes` on mac2016 to install
 the monitor together with its mail helper; installing only the shell script is
 not sufficient.
+
+### Genealogy development WordPress (in progress)
+
+The `genealogie.mxtracks.info` site is a separate copy of the
+`dev.mxtracks.info` WordPress site. Its files, uploads and MySQL data are stored
+separately. The existing site and its mirror must not be modified by genealogy
+updates or resets. The source copy was taken online, so its database and files
+may not reflect exactly the same instant.
+
+The site is available for preview behind HTTP Basic authentication (user
+`genealogie-user`). The separate Compose stack and systemd service described in
+[`genealogie/README.md`](genealogie/README.md) are installed and running on
+beelink, with the dedicated database and WordPress configuration active.
+Its plugin is a read-only mount of a separate Git checkout; on beelink, run
+`~/.local/bin/genealogie-update` as `hannes` to pull the development branch,
+update submodules and refresh Composer dependencies. The primary certificate
+renewal deployment is enabled. An isolated mac2016 copy is available at
+`https://genealogie16.mxtracks.info:8443/wordpress/` behind Basic authentication.
+Clients need a local DNS or hosts entry mapping that name to mac2016's
+`192.168.178.70`; public DNS points elsewhere and does not provide mirror access.
+It was copied online on 2026-12-09; its files and database may differ in time.
+The mirror's Let's Encrypt certificate is deployed by the same beelink renewal
+job as `dev16`. Automatic sync is enabled in the existing daily 03:05 Apache
+mirror job, after `dev16` and `www16`. Its activation refresh completed on
+2026-12-09 at 22:56 CET. Only the isolated genealogy standby is replaced;
+mirror-only edits are overwritten, and no archive retention is configured
+on mac2016.
+
+An initial stopped-candidate backup is stored under
+`/datenBackup/genealogie-wordpress-root/dedicated/20261208T210637Z-cd4f2740f649e985`.
+It includes the copied database files, WordPress files, database credentials
+and the separately staged configuration. It is not a tested live restore.
+Two additional archives were made from the running dedicated installation on
+2026-12-09; the service was stopped for each and restarted successfully. They
+are not scheduled backups and have not been restored as a complete site.
+The dedicated `genealogie/backup.sh` now includes the mounted plugin checkout
+and its Git metadata. A real isolated archive restore was verified on
+2026-12-09 before enabling `beelink-genealogie-backup.timer` for daily 22:30
+backups. The first scheduled run is 2026-12-10. The dedicated archives have
+no automatic retention; failures are recorded and emailed. Historical archives
+are unchanged, and the older genealogy Back In Time source is not enabled.
+Keep historical backups. Back In Time retention removes
+only managed snapshots from the currently selected source; older layouts and
+unknown snapshots require a separate review before cleanup. A mirror is not a
+backup.
+
+The legacy shared-container genealogy mirror routine is not used; other mirror
+jobs are unchanged. The admin link and authenticated genealogy monitoring are
+not enabled. Do not enable readiness, backup-source or mirror markers manually.
+Avoid running obsolete rollout
+candidates: experimental Python helpers were archived outside the repository,
+while helpers needed by existing code remain in place.
 
 ### GitHub artifacts mirror
 

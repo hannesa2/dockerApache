@@ -15,6 +15,18 @@ SPEC.loader.exec_module(CHECK)
 
 
 class InstalledHelperMappingTest(unittest.TestCase):
+    def test_genealogy_installed_helpers_have_optional_repository_mappings(self):
+        expected = {
+            "beelink-jobs/genealogie-auth-probe.py": "monitoring/genealogie-auth-probe.py",
+            "owncloud-backintime/backup-genealogie-beelink.sh": "owncloud/backup-genealogie-beelink.sh",
+            "owncloud-backintime/genealogie-snapshot-tree.py": "owncloud/genealogie-snapshot-tree.py",
+            "beelink-genealogie-backup/backup.sh": "genealogie/backup.sh",
+            "beelink-genealogie-backup/enable-backup.py": "genealogie/enable-backup.py",
+        }
+        for installed, source in expected.items():
+            self.assertEqual(CHECK.OPTIONAL[installed], source)
+            self.assertTrue((CHECK.ROOT / source).is_file())
+
     def test_gitlab_version_checker_has_repository_mapping(self):
         self.assertEqual(
             CHECK.GROUPS["beelink-jobs"]["suggest-beelink-gitlab-versions.py"],
@@ -100,6 +112,11 @@ class InstalledHelperCheckTest(unittest.TestCase):
                     status, output = self.checked()
                 self.assertEqual(status, 1)
                 self.assertIn("Installed helper differs:", output)
+                if group == "beelink-staging":
+                    self.assertIn(f"sudo diff -u -- {installed} {self.source}", output)
+                    self.assertNotIn("--install-prepared", output)
+                    self.assertIn("do not stop production", output)
+                    continue
                 self.assertIn("sudo python3 " + str(self.root / script) + " " + option, output)
                 self.assertIn(note, output)
 

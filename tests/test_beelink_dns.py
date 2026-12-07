@@ -83,6 +83,100 @@ class BeelinkDnsTest(unittest.TestCase):
         self.assertIn("example.org", DNS.PROBE)
         self.assertNotIn("CERT_NONE", DNS.PROBE)
 
+    def test_genealogy_is_opt_in_and_mirror_has_no_ipv6(self):
+        baseline = DNS.corefile()
+        updated = DNS.corefile(genealogy=True)
+        self.assertNotIn(DNS.GENEALOGY_DOMAIN, baseline)
+        self.assertNotIn(DNS.GENEALOGY_MIRROR, baseline)
+        self.assertEqual(updated.count(DNS.IPV4 + " " + DNS.GENEALOGY_DOMAIN + "\n"), 2)
+        self.assertEqual(updated.count(DNS.IPV6 + " " + DNS.GENEALOGY_DOMAIN + "\n"), 2)
+        self.assertEqual(updated.count("192.168.178.70 " + DNS.GENEALOGY_MIRROR + "\n"), 2)
+        self.assertEqual(updated.count("template IN AAAA " + " ".join(
+            DNS.MIRRORS + (DNS.GENEALOGY_MIRROR,))), 2)
+
+    def test_migration_requires_matching_installed_helper_and_existing_configuration(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "Corefile").write_text(DNS.corefile())
+            helper = root / "installed"
+            helper.write_text("outdated")
+            with patch.object(DNS, "WORK", root), patch.object(DNS, "INSTALLED", helper), \
+                    patch.object(DNS.apps, "run") as run:
+                (root / "compose.json").write_text(json.dumps(DNS.compose_config("image")))
+                with self.assertRaisesRegex(RuntimeError, "Install this DNS helper"):
+                    DNS.enable_genealogy("image")
+                run.assert_not_called()
+                self.assertEqual((root / "Corefile").read_text(), DNS.corefile())
+
+    def test_migration_recreates_dns_and_rolls_back_after_failed_verification(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            path = root / "Corefile"
+            path.write_text(DNS.corefile())
+            path.chmod(0o600)
+            helper = root / "installed"
+            helper.write_bytes(Path(DNS.__file__).read_bytes())
+            seen = []
+
+            def verify():
+                seen.append(path.read_text())
+                if len(seen) == 1:
+                    raise RuntimeError("probe failed")
+
+            with patch.object(DNS, "WORK", root), patch.object(DNS, "INSTALLED", helper), \
+                    patch.object(DNS.apps, "run") as run, patch.object(DNS, "verify", side_effect=verify):
+                (root / "compose.json").write_text(json.dumps(DNS.compose_config("image")))
+                with self.assertRaisesRegex(RuntimeError, "probe failed"):
+                    DNS.enable_genealogy("image")
+            self.assertEqual(seen, [DNS.corefile(True), DNS.corefile(False)])
+            self.assertEqual(path.read_text(), DNS.corefile())
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            recreations = [call for call in run.call_args_list if "--force-recreate" in call.args]
+            self.assertEqual(len(recreations), 2)
+            self.assertEqual(len([call for call in run.call_args_list if "curl" in call.args]), 2)
+
+    def test_genealogy_configuration_survives_future_prepare(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            with patch.object(DNS, "WORK", root):
+                (root / "compose.json").write_text(json.dumps(DNS.compose_config("image")))
+                (root / "Corefile").write_text(DNS.corefile(True))
+                DNS.prepare("image")
+                self.assertTrue(DNS.configured_genealogy())
+                (root / "Corefile").write_text("unmanaged")
+                with self.assertRaisesRegex(RuntimeError, "differs"):
+                    DNS.prepare("image")
+
+    def test_migration_success_preserves_extended_configuration(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            path = root / "Corefile"
+            path.write_text(DNS.corefile())
+            helper = root / "installed"
+            helper.write_bytes(Path(DNS.__file__).read_bytes())
+            with patch.object(DNS, "WORK", root), patch.object(DNS, "INSTALLED", helper), \
+                    patch.object(DNS.apps, "run") as run, patch.object(DNS, "verify") as verify:
+                (root / "compose.json").write_text(json.dumps(DNS.compose_config("image")))
+                DNS.enable_genealogy("image")
+                self.assertEqual(path.read_text(), DNS.corefile(True))
+                verify.assert_called_once()
+                self.assertEqual(len([c for c in run.call_args_list if "--force-recreate" in c.args]), 1)
+
+    def test_migration_refuses_unavailable_site_without_touching_dns(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            path = root / "Corefile"
+            path.write_text(DNS.corefile())
+            helper = root / "installed"
+            helper.write_bytes(Path(DNS.__file__).read_bytes())
+            with patch.object(DNS, "WORK", root), patch.object(DNS, "INSTALLED", helper), \
+                    patch.object(DNS.apps, "run", side_effect=RuntimeError("unavailable")) as run:
+                (root / "compose.json").write_text(json.dumps(DNS.compose_config("image")))
+                with self.assertRaisesRegex(RuntimeError, "unavailable"):
+                    DNS.enable_genealogy("image")
+                run.assert_called_once()
+                self.assertEqual(path.read_text(), DNS.corefile())
+
 
 if __name__ == "__main__":
     unittest.main()

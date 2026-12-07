@@ -53,6 +53,8 @@ class IntranetStatusTest(unittest.TestCase):
     def test_collection_writes_full_timestamped_json(self):
         with tempfile.TemporaryDirectory() as temporary, \
                 patch.object(STATUS, "DIRECTORY", Path(temporary)), \
+                patch.object(STATUS, "genealogy_primary_monitor_enabled", return_value=False), \
+                patch.object(STATUS, "genealogy_mirror_monitor_enabled", return_value=False), \
                 patch.object(STATUS, "check_mount") as mount, \
                 patch.object(STATUS, "disk_report", return_value={"events": []}), \
                 patch.object(STATUS, "probe", side_effect=lambda check: {
@@ -107,6 +109,8 @@ class IntranetStatusTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary, \
                 patch.object(STATUS, "DIRECTORY", Path(temporary)), \
                 patch.object(STATUS, "CHECKS", (check,)), \
+                patch.object(STATUS, "genealogy_primary_monitor_enabled", return_value=False), \
+                patch.object(STATUS, "genealogy_mirror_monitor_enabled", return_value=False), \
                 patch.object(STATUS, "check_mount"), \
                 patch.object(STATUS, "disk_report", return_value={"events": []}), \
                 patch.object(STATUS, "timestamp", side_effect=[
@@ -125,6 +129,94 @@ class IntranetStatusTest(unittest.TestCase):
             STATUS.collect()
             recovered = json.loads(path.read_text())["checks"][0]
             self.assertEqual(recovered["last_success"], "2026-12-03T08:02:00+00:00")
+
+    def test_genealogy_monitor_marker_validation(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            marker = Path(temporary) / "enabled"
+            with patch.object(STATUS, "GENEALOGY_MARKER", marker):
+                self.assertFalse(STATUS.genealogy_monitor_enabled())
+                marker.symlink_to("missing")
+                with self.assertRaisesRegex(RuntimeError, "root-owned regular"):
+                    STATUS.genealogy_monitor_enabled()
+                marker.unlink()
+                marker.write_text("")
+                marker.chmod(0o666)
+                with self.assertRaisesRegex(RuntimeError, "root-owned regular"):
+                    STATUS.genealogy_monitor_enabled()
+                with patch.object(STATUS.stat, "S_ISREG", return_value=True), \
+                        patch.object(Path, "lstat") as info:
+                    info.return_value.st_uid = 0
+                    info.return_value.st_mode = 0o600
+                    self.assertTrue(STATUS.genealogy_monitor_enabled())
+
+    def test_genealogy_status_checks_authentication_and_redacts_failure(self):
+        check = STATUS.GENEALOGY_PRIMARY_CHECKS[0]
+        with patch.object(STATUS.importlib.util, "spec_from_file_location") as spec:
+            module = unittest.mock.Mock()
+            spec.return_value.loader.exec_module.side_effect = lambda target: (
+                setattr(target, "credentials", lambda: ("monitor", "secret")),
+                setattr(target, "verify", module.verify))
+            result = STATUS.timed_probe(check)
+            self.assertTrue(result["ok"])
+            module.verify.assert_called_once_with("primary", ("monitor", "secret"))
+            module.verify.side_effect = RuntimeError("private diagnostic")
+            with contextlib.redirect_stdout(io.StringIO()):
+                result = STATUS.timed_probe(check)
+            self.assertFalse(result["ok"])
+            self.assertNotIn("private diagnostic", json.dumps(result))
+
+    def test_genealogy_status_does_not_accept_missing_probe_as_success(self):
+        with patch.object(STATUS, "GENEALOGY_PROBE", Path("/not-present/probe.py")), \
+                contextlib.redirect_stdout(io.StringIO()):
+            result = STATUS.timed_probe(STATUS.GENEALOGY_MIRROR_CHECKS[0])
+        self.assertFalse(result["ok"])
+
+    def test_collection_adds_genealogy_checks_only_after_activation(self):
+        with tempfile.TemporaryDirectory() as temporary, \
+                patch.object(STATUS, "DIRECTORY", Path(temporary)), \
+                patch.object(STATUS, "check_mount"), \
+                patch.object(STATUS, "disk_report", return_value={"events": []}), \
+                patch.object(STATUS, "genealogy_primary_monitor_enabled", return_value=True), \
+                patch.object(STATUS, "genealogy_mirror_monitor_enabled", return_value=False), \
+                patch.object(STATUS, "probe", side_effect=lambda check: {
+                    "host": check[0], "name": check[1], "ok": True, "detail": "HTTP 200"}), \
+                patch.object(STATUS, "protected_genealogy_probe", side_effect=lambda check: {
+                    "host": check[0], "name": check[1], "ok": True, "detail": "protected"}):
+            STATUS.collect()
+            report = json.loads((Path(temporary) / "status.json").read_text())
+            checks = [check for check in report["checks"] if check["name"] == "Genealogie Entwicklung"]
+            self.assertEqual({check["host"] for check in checks}, {"beelink"})
+
+    def test_collection_can_monitor_only_the_genealogy_mirror(self):
+        with tempfile.TemporaryDirectory() as temporary, \
+                patch.object(STATUS, "DIRECTORY", Path(temporary)), \
+                patch.object(STATUS, "check_mount"), \
+                patch.object(STATUS, "disk_report", return_value={"events": []}), \
+                patch.object(STATUS, "genealogy_primary_monitor_enabled", return_value=False), \
+                patch.object(STATUS, "genealogy_mirror_monitor_enabled", return_value=True), \
+                patch.object(STATUS, "probe", side_effect=lambda check: {
+                    "host": check[0], "name": check[1], "ok": True, "detail": "HTTP 200"}), \
+                patch.object(STATUS, "protected_genealogy_probe", side_effect=lambda check: {
+                    "host": check[0], "name": check[1], "ok": True, "detail": "protected"}):
+            STATUS.collect()
+            report = json.loads((Path(temporary) / "status.json").read_text())
+            checks = [check for check in report["checks"] if check["name"] == "Genealogie Entwicklung"]
+            self.assertEqual({check["host"] for check in checks}, {"mac2016"})
+
+    def test_invalid_marker_reports_failure_without_losing_existing_checks(self):
+        with tempfile.TemporaryDirectory() as temporary, \
+                patch.object(STATUS, "DIRECTORY", Path(temporary)), \
+                patch.object(STATUS, "check_mount"), \
+                patch.object(STATUS, "disk_report", return_value={"events": []}), \
+                patch.object(STATUS, "genealogy_primary_monitor_enabled",
+                             side_effect=RuntimeError("unsafe marker")), \
+                patch.object(STATUS, "probe", side_effect=lambda check: {
+                    "host": check[0], "name": check[1], "ok": True, "detail": "HTTP 200"}):
+            STATUS.collect()
+            checks = json.loads((Path(temporary) / "status.json").read_text())["checks"]
+            self.assertEqual(len(checks), len(STATUS.CHECKS) + 1)
+            self.assertEqual(checks[-1]["detail"], "unsafe marker")
+            self.assertFalse(checks[-1]["ok"])
 
     def test_previous_report_migration_and_unknown_failure(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -120,12 +120,137 @@ class BeelinkJobsTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "mac2016 SSH/Docker"):
                 JOBS.execute("monitor")
 
+    def test_monitor_times_out_hung_mirror_and_reports_failure(self):
+        timeout = subprocess.TimeoutExpired("ssh", JOBS.MONITOR_REMOTE_TIMEOUT)
+        with patch.object(JOBS, "local_health", return_value=[]), \
+                patch.object(JOBS, "remote", side_effect=timeout) as remote, \
+                patch.object(JOBS, "mac2016_sleep_expected", return_value=False):
+            with self.assertRaisesRegex(RuntimeError, "mac2016 SSH/Docker"):
+                JOBS.execute("monitor")
+            self.assertEqual(remote.call_args.kwargs["timeout"], JOBS.MONITOR_REMOTE_TIMEOUT)
+
+    def test_sleep_period_hung_docker_is_not_hidden_if_ssh_responds(self):
+        timeout = subprocess.TimeoutExpired("ssh", JOBS.MONITOR_REMOTE_TIMEOUT)
+        with patch.object(JOBS, "local_health", return_value=[]), \
+                patch.object(JOBS, "remote", side_effect=[timeout, subprocess.CompletedProcess([], 0)]) as remote, \
+                patch.object(JOBS, "mac2016_sleep_expected", return_value=True):
+            with self.assertRaisesRegex(RuntimeError, "Docker standby services"):
+                JOBS.execute("monitor")
+            self.assertTrue(all(call.kwargs["timeout"] == JOBS.MONITOR_REMOTE_TIMEOUT
+                                for call in remote.call_args_list))
+
     def test_local_failures_are_reported_while_mac_is_asleep(self):
         with patch.object(JOBS, "local_health", return_value=["local failure"]), \
                 patch.object(JOBS, "remote", side_effect=subprocess.CalledProcessError(255, "ssh")), \
                 patch.object(JOBS, "mac2016_sleep_expected", return_value=True):
             with self.assertRaisesRegex(RuntimeError, "local failure"):
                 JOBS.execute("monitor")
+
+    def test_genealogy_monitor_is_opt_in_and_invalid_marker_fails_closed(self):
+        with tempfile.TemporaryDirectory() as temporary, \
+                patch.object(JOBS, "STATE", Path(temporary)), \
+                patch.object(JOBS, "GENEALOGY_LEGACY_MONITOR_ENABLED",
+                             Path(temporary) / "genealogie-monitor-enabled"), \
+                patch.object(JOBS, "GENEALOGY_PRIMARY_MONITOR_ENABLED",
+                             Path(temporary) / "genealogie-primary-monitor-enabled"), \
+                patch.object(JOBS, "capture") as capture:
+            failures = []
+            JOBS.genealogy_primary_health(failures)
+            self.assertEqual(failures, [])
+            capture.assert_not_called()
+            marker = Path(temporary) / "genealogie-primary-monitor-enabled"
+            marker.symlink_to(Path(temporary) / "missing")
+            JOBS.genealogy_primary_health(failures)
+            self.assertIn("Genealogy monitor configuration:", failures[0])
+
+    def test_genealogy_mirror_is_opt_in_and_invalid_marker_fails_closed(self):
+        with tempfile.TemporaryDirectory() as temporary, \
+                patch.object(JOBS, "GENEALOGY_MIRROR_ENABLED",
+                             Path(temporary) / "genealogie-mirror-enabled"):
+            self.assertFalse(JOBS.genealogy_mirror_enabled())
+            marker = JOBS.GENEALOGY_MIRROR_ENABLED
+            marker.symlink_to(Path(temporary) / "missing")
+            with self.assertRaisesRegex(RuntimeError, "Genealogy mirror marker"):
+                JOBS.genealogy_mirror_enabled()
+
+    def test_apache_job_runs_only_enabled_isolated_genealogy_sync(self):
+        with patch.object(JOBS, "wordpress") as wordpress, \
+                patch.object(JOBS, "genealogy_mirror_enabled", return_value=True), \
+                patch.object(JOBS, "genealogy_mirror") as mirror:
+            JOBS.execute("apache")
+            wordpress.assert_called_once()
+            mirror.assert_called_once()
+        with patch.object(JOBS, "wordpress") as wordpress, \
+                patch.object(JOBS, "genealogy_mirror_enabled", return_value=False), \
+                patch.object(JOBS, "genealogy_mirror") as mirror:
+            JOBS.execute("apache")
+            wordpress.assert_called_once()
+            mirror.assert_not_called()
+
+    def test_genealogy_sync_uses_only_isolated_mirror_helper(self):
+        with patch.object(JOBS, "run") as run, \
+                patch.object(JOBS, "remote") as remote:
+            JOBS.genealogy_mirror()
+        run.assert_not_called()
+        remote.assert_called_once_with(
+            "/usr/bin/python3 /Users/hannes/bin/sync-genealogie-mirror.py")
+
+    def test_genealogy_primary_checks_verified_tls_and_reports_failures(self):
+        with patch.object(JOBS, "genealogy_primary_monitor_enabled", return_value=True), \
+                patch.object(JOBS, "genealogy_protected_check",
+                             side_effect=RuntimeError("HTTP 503")) as probe:
+            failures = []
+            JOBS.genealogy_primary_health(failures)
+            self.assertIn("HTTP 503", failures[0])
+            probe.assert_called_once_with("primary")
+
+    def test_genealogy_monitor_reports_missing_probe_as_failure(self):
+        with patch.object(JOBS, "GENEALOGY_PROBE", Path("/not-present/probe.py")), \
+                patch.object(JOBS, "genealogy_primary_monitor_enabled", return_value=True):
+            failures = []
+            JOBS.genealogy_primary_health(failures)
+            self.assertEqual(len(failures), 1)
+            self.assertIn("Protected genealogy primary check failed", failures[0])
+
+    def test_genealogy_mirror_reports_invalid_monitor_configuration(self):
+        with patch.object(JOBS, "genealogy_mirror_monitor_enabled",
+                          side_effect=RuntimeError("unsafe marker")), \
+                patch.object(JOBS, "remote") as remote:
+            failures = []
+            JOBS.genealogy_mirror_health(failures)
+            self.assertEqual(failures, ["Genealogy monitor configuration: unsafe marker"])
+            remote.assert_not_called()
+
+    def test_genealogy_mirror_sleep_does_not_hide_reachable_failure(self):
+        failure = subprocess.CalledProcessError(1, "curl")
+        with patch.object(JOBS, "genealogy_mirror_monitor_enabled", return_value=True), \
+                patch.object(JOBS, "mac2016_sleep_expected", return_value=True), \
+                patch.object(JOBS, "genealogy_protected_check", side_effect=failure), \
+                patch.object(JOBS, "remote", side_effect=failure):
+            failures = []
+            JOBS.genealogy_mirror_health(failures)
+            self.assertEqual(failures, [])
+        with patch.object(JOBS, "genealogy_mirror_monitor_enabled", return_value=True), \
+                patch.object(JOBS, "mac2016_sleep_expected", return_value=True), \
+                patch.object(JOBS, "genealogy_protected_check", side_effect=failure), \
+                patch.object(JOBS, "remote", return_value=subprocess.CompletedProcess([], 0)):
+            failures = []
+            JOBS.genealogy_mirror_health(failures)
+            self.assertIn("genealogie16.mxtracks.info:8443", failures[0])
+
+    def test_primary_monitor_does_not_require_mirror_availability(self):
+        with patch.object(JOBS, "genealogy_marker_enabled",
+                          side_effect=lambda marker, label:
+                          marker == JOBS.GENEALOGY_PRIMARY_MONITOR_ENABLED), \
+                patch.object(JOBS, "genealogy_protected_check") as probe, \
+                patch.object(JOBS, "remote") as remote:
+            failures = []
+            JOBS.genealogy_primary_health(failures)
+            self.assertEqual(failures, [])
+            JOBS.genealogy_mirror_health(failures)
+            self.assertEqual(failures, [])
+            probe.assert_called_once_with("primary")
+            remote.assert_not_called()
 
     def test_docker_sources_replace_frozen_native_sources(self):
         environment = JOBS.environment()

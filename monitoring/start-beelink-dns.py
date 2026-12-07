@@ -8,7 +8,11 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import shutil
+import signal
 import socket
+import subprocess
+import tempfile
 
 
 SPEC = importlib.util.spec_from_file_location(
@@ -22,6 +26,10 @@ IPV6 = "fdf4:be15:98e0:0:7a55:36ff:fe0e:d07e"
 DOMAINS = ("www.mxtracks.info", "dev.mxtracks.info", "git.mxtracks.info",
            "homeassistant.mxtracks.info")
 MIRRORS = ("www16.mxtracks.info", "dev16.mxtracks.info")
+GENEALOGY_DOMAIN = "genealogie.mxtracks.info"
+GENEALOGY_MIRROR = "genealogie16.mxtracks.info"
+INSTALLED = Path("/usr/local/libexec/beelink-staging/start-beelink-dns.py")
+LIFECYCLE_LOCK = Path("/run/lock/beelink-staging-control.lock")
 DOT_HOST = "nextcloud.mxtracks.info"
 CERT_NAME = "nextcloud.mxtracks.info-0002"
 PROBE = r"""
@@ -108,13 +116,15 @@ for transport in ('udp', 'tcp', 'tls'):
 """
 
 
-def corefile():
+def corefile(genealogy=False):
     ipaddress.IPv4Address(IPV4)
     ipaddress.IPv6Address(IPV6)
-    hosts = "".join(f"        {IPV4} {domain}\n        {IPV6} {domain}\n" for domain in DOMAINS)
-    hosts += "".join(f"        192.168.178.70 {domain}\n" for domain in MIRRORS)
+    primary = DOMAINS + ((GENEALOGY_DOMAIN,) if genealogy else ())
+    mirrors = MIRRORS + ((GENEALOGY_MIRROR,) if genealogy else ())
+    hosts = "".join(f"        {IPV4} {domain}\n        {IPV6} {domain}\n" for domain in primary)
+    hosts += "".join(f"        192.168.178.70 {domain}\n" for domain in mirrors)
     block = """    errors
-    template IN AAAA www16.mxtracks.info dev16.mxtracks.info {
+    template IN AAAA """ + " ".join(mirrors) + """ {
         rcode NOERROR
     }
     hosts {
@@ -127,6 +137,18 @@ def corefile():
     return (".:53 {\n" + block + "}\n" + "tls://.:853 {\n"
             f"    tls /etc/letsencrypt/live/{CERT_NAME}/fullchain.pem "
             f"/etc/letsencrypt/live/{CERT_NAME}/privkey.pem\n" + block + "}\n")
+
+
+def configured_genealogy():
+    path = WORK / "Corefile"
+    if path.is_symlink() or not path.is_file():
+        raise RuntimeError("Missing or unsafe DNS Corefile")
+    text = path.read_text()
+    if text == corefile():
+        return False
+    if text == corefile(genealogy=True):
+        return True
+    raise RuntimeError("Existing DNS Corefile differs from managed configurations")
 
 
 def compose_config(image, publish=True):
@@ -173,9 +195,9 @@ def prepare(image):
     config = compose_config(image)
     if (WORK / "compose.json").exists():
         previous = json.loads((WORK / "compose.json").read_text())
-        if (previous != config and previous != compose_config(image, publish=False)) \
-                or (WORK / "Corefile").read_text() != corefile():
+        if previous != config and previous != compose_config(image, publish=False):
             raise RuntimeError("Existing DNS test configuration differs")
+        configured_genealogy()
         if previous != config:
             ids = apps.capture(*COMPOSE, "ps", "--all", "--quiet").splitlines()
             for container_id in ids:
@@ -191,6 +213,9 @@ def prepare(image):
 
 
 def verify():
+    genealogy = configured_genealogy()
+    domains = DOMAINS + ((GENEALOGY_DOMAIN,) if genealogy else ())
+    mirrors = MIRRORS + ((GENEALOGY_MIRROR,) if genealogy else ())
     cert = apps.RUNTIME / "host-configuration/etc/letsencrypt/live" / CERT_NAME / "fullchain.pem"
     apps.run("openssl", "x509", "-in", str(cert), "-noout", "-checkend", "604800")
     apps.run("openssl", "x509", "-in", str(cert), "-noout", "-checkhost", DOT_HOST)
@@ -203,10 +228,10 @@ def verify():
         raise RuntimeError("Published DNS/DoT host bindings differ from the approved LAN addresses")
     for ip in (IPV4, IPV6):
         apps.run("python3", "-c", PROBE, ip, IPV4, IPV6, DOT_HOST,
-                 json.dumps(DOMAINS), json.dumps(MIRRORS))
+                 json.dumps(domains), json.dumps(mirrors))
     apps.write_json(WORK / "dns-report.json", {
-        "domains": list(DOMAINS), "ipv4": IPV4, "ipv6": IPV6,
-        "mirror_domains": list(MIRRORS), "dot_hostname": DOT_HOST,
+        "domains": list(domains), "ipv4": IPV4, "ipv6": IPV6,
+        "mirror_domains": list(mirrors), "dot_hostname": DOT_HOST,
         "checks": "UDP/TCP53 and verified TLS853, A/AAAA and upstream forwarding",
         "published_ports": expected, "production_ready": False,
     })
@@ -215,10 +240,58 @@ def verify():
           flush=True)
 
 
+def replace_corefile(text):
+    path = WORK / "Corefile"
+    if path.is_symlink() or not path.is_file():
+        raise RuntimeError("Missing or unsafe DNS Corefile")
+    fd, filename = tempfile.mkstemp(prefix=".corefile-", dir=WORK)
+    temporary = Path(filename)
+    try:
+        with os.fdopen(fd, "w") as stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        shutil.copystat(path, temporary, follow_symlinks=False)
+        os.chown(temporary, path.stat().st_uid, path.stat().st_gid)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def enable_genealogy(image):
+    if INSTALLED.is_symlink() or not INSTALLED.is_file() \
+            or INSTALLED.read_bytes() != Path(__file__).read_bytes():
+        raise RuntimeError("Install this DNS helper into the managed production controller before changing DNS")
+    if json.loads((WORK / "compose.json").read_text()) != compose_config(image):
+        raise RuntimeError("Unexpected running DNS configuration")
+    if configured_genealogy():
+        verify()
+        return
+    for domain, address, port in (
+            (GENEALOGY_DOMAIN, IPV4, 443),
+            (GENEALOGY_MIRROR, "192.168.178.70", 8443)):
+        apps.run("curl", "--noproxy", "*", "--fail", "--silent", "--show-error",
+                 "--max-time", "15", "--resolve", f"{domain}:{port}:{address}",
+                 f"https://{domain}:{port}/wordpress/wp-login.php", stdout=subprocess.DEVNULL)
+    previous = corefile()
+    try:
+        replace_corefile(corefile(genealogy=True))
+        apps.run(*COMPOSE, "up", "-d", "--pull", "never", "--force-recreate", "dns")
+        verify()
+    except BaseException:
+        print("ERROR: DNS migration failed; restoring previous Corefile.", flush=True)
+        replace_corefile(previous)
+        apps.run(*COMPOSE, "up", "-d", "--pull", "never", "--force-recreate", "dns")
+        verify()
+        raise
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--start-isolated", action="store_true", required=True)
-    parser.parse_args()
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("--start-isolated", action="store_true")
+    action.add_argument("--enable-genealogie", action="store_true")
+    args = parser.parse_args()
     os.umask(0o077)
     if os.getuid() != 0 or socket.gethostname().split(".")[0].lower() != "beelink":
         raise RuntimeError("Run as root directly on beelink")
@@ -237,17 +310,34 @@ def main():
     if WORK.is_symlink():
         raise RuntimeError("DNS work directory must not be a symlink")
     WORK.mkdir(mode=0o700, exist_ok=True)
-    with (WORK / "start.lock").open("w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        image = apps.capture("docker", "image", "inspect", "coredns/coredns:1.11.3",
-                             "--format", "{{.Id}}")
-        prepare(image)
+    def execute():
+        with (WORK / "start.lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            image = apps.capture("docker", "image", "inspect", "coredns/coredns:1.11.3",
+                                 "--format", "{{.Id}}")
+            if args.enable_genealogie:
+                enable_genealogy(image)
+                return
+            prepare(image)
+            try:
+                verify()
+            except BaseException:
+                print("ERROR: DNS checks failed; stopping DNS service.", flush=True)
+                apps.run(*COMPOSE, "stop")
+                raise
+    if args.enable_genealogie:
+        def interrupted(signum, frame):
+            raise SystemExit("DNS migration interrupted: " + str(signum))
+
+        old_handler = signal.signal(signal.SIGTERM, interrupted)
         try:
-            verify()
-        except BaseException:
-            print("ERROR: DNS checks failed; stopping only unexposed DNS test service.", flush=True)
-            apps.run(*COMPOSE, "stop")
-            raise
+            with LIFECYCLE_LOCK.open("w") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                execute()
+        finally:
+            signal.signal(signal.SIGTERM, old_handler)
+    else:
+        execute()
 
 
 if __name__ == "__main__":

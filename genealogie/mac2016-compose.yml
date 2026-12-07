@@ -1,0 +1,38 @@
+name: genealogie-mirror
+
+services:
+  database:
+    image: mysql:8.4
+    restart: unless-stopped
+    env_file: ./database.env
+    volumes:
+      - ./mysql:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", 'MYSQL_PWD="$$MYSQL_ROOT_PASSWORD" mysql -h127.0.0.1 -uroot --execute="SELECT 1" >/dev/null']
+      interval: 5s
+      timeout: 5s
+      retries: 60
+    networks:
+      - database
+
+  wordpress:
+    image: apache-apache:latest
+    restart: unless-stopped
+    depends_on:
+      database:
+        condition: service_healthy
+    volumes:
+      - ./site:/var/www/html
+      - ./backend.conf:/etc/apache2/sites-enabled/genealogie.conf:ro
+    networks:
+      database:
+      frontend:
+        aliases:
+          - genealogie-mirror-backend
+
+networks:
+  database:
+    internal: true
+  frontend:
+    external: true
+    name: apache_apache_net

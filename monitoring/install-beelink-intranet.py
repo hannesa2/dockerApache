@@ -57,6 +57,7 @@ INVENTORY = {
     "beelink": (
         ("WordPress www", "https://www.mxtracks.info/wordpress/", "Produktion"),
         ("WordPress dev", "https://dev.mxtracks.info/wordpress/", "Produktion"),
+        ("Genealogie Entwicklung", "https://genealogie.mxtracks.info/wordpress/", "Getrennte Entwicklungsinstanz"),
         ("Matomo", "https://www.mxtracks.info/piwik/", "Produktion"),
         ("ownCloud", "https://www.mxtracks.info/owncloud/", "Produktion"),
         ("MXServer / GlassFish", ("https://www.mxtracks.info/backend/MXServer/",
@@ -78,6 +79,7 @@ INVENTORY = {
     "mac2016": (
         ("WordPress www", "https://www16.mxtracks.info:8443/wordpress/", "Spiegel"),
         ("WordPress dev", "https://dev16.mxtracks.info:8443/wordpress/", "Spiegel"),
+        ("Genealogie Entwicklung", "https://genealogie16.mxtracks.info:8443/wordpress/", "Spiegel; Änderungen werden überschrieben"),
         ("Matomo", "https://www16.mxtracks.info:8443/piwik/", "Spiegel"),
         ("ownCloud", "https://www16.mxtracks.info:9443/owncloud/", "Spiegel"),
         ("MXServer / GlassFish", ("https://www16.mxtracks.info:9433/backend/MXServer/",

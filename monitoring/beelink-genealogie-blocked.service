@@ -1,0 +1,23 @@
+[Unit]
+Description=Blocked isolated genealogy backend rehearsal
+Requires=beelink-production.service docker.service
+After=beelink-production.service docker.service daten.mount
+BindsTo=beelink-production.service daten.mount
+PartOf=beelink-production.service
+RequiresMountsFor=/daten
+
+[Service]
+Type=notify
+NotifyAccess=main
+UMask=0077
+Environment=HOME=/root
+Environment=DOCKER_HOST=unix:///var/run/docker.sock
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/usr/bin/python3 -I -B /usr/local/libexec/beelink-genealogie/monitoring/check-genealogie-isolated-start.py --start
+ExecStop=/usr/bin/python3 -I -B /usr/local/libexec/beelink-genealogie/monitoring/check-genealogie-isolated-start.py --stop
+ExecStopPost=/usr/bin/python3 -I -B /usr/local/libexec/beelink-genealogie/monitoring/check-genealogie-isolated-start.py --stop
+KillSignal=SIGTERM
+KillMode=mixed
+TimeoutStartSec=15min
+TimeoutStopSec=2min
+Restart=no

@@ -1,0 +1,92 @@
+name: beelink-genealogie
+
+services:
+  database:
+    image: ${GENEALOGIE_MYSQL_IMAGE:?Set the local MySQL image ID}
+    restart: "no"
+    environment:
+      MYSQL_DATABASE: wordpress_genealogie
+      MYSQL_USER: genealogy_app
+      MYSQL_PASSWORD_FILE: /run/secrets/genealogy-password
+      MYSQL_ROOT_PASSWORD_FILE: /run/secrets/mysql-root-password
+      MYSQL_ROOT_HOST: localhost
+    volumes:
+      - type: bind
+        source: ${GENEALOGIE_DATABASE_DIR:?Set the dedicated database directory}/data
+        target: /var/lib/mysql
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${GENEALOGIE_DATABASE_DIR}/mysql-root-password
+        target: /run/secrets/mysql-root-password
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${GENEALOGIE_DATABASE_DIR}/genealogy-password
+        target: /run/secrets/genealogy-password
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD-SHELL", 'MYSQL_PWD="$$(cat /run/secrets/mysql-root-password)" mysql -uroot --batch --skip-column-names -e "SELECT 1" >/dev/null']
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    networks:
+      isolated:
+        aliases:
+          - genealogie-dedicated-mysql
+
+  apache:
+    image: ${GENEALOGIE_APACHE_IMAGE:?Set the local Apache image ID}
+    container_name: beelink-genealogie-apache-1
+    restart: "no"
+    depends_on:
+      database:
+        condition: service_healthy
+    volumes:
+      - type: bind
+        source: ${GENEALOGIE_WORK_DIR:?Set the isolated WordPress directory}/docroot
+        target: /var/www/html
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${GENEALOGIE_WORK_DIR}/site
+        target: /var/www/html/genealogie
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /home/hannes/git/genealogie-develop
+        target: /var/www/html/genealogie/wordpress/wp-content/plugins/genealogical-tree-develop
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${GENEALOGIE_WORK_DIR}/dedicated-wp-config.php
+        target: /var/www/html/genealogie/wordpress/wp-config.php
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${GENEALOGIE_WORK_DIR}/vhosts
+        target: /etc/apache2/sites-enabled
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${GENEALOGIE_WORK_DIR}/logs
+        target: /var/log/apache2
+        bind:
+          create_host_path: false
+    networks:
+      isolated:
+        aliases:
+          - genealogie-isolated-backend
+
+networks:
+  isolated:
+    name: beelink_genealogie_dedicated_private
+    internal: true

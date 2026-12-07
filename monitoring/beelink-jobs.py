@@ -4,11 +4,13 @@
 import argparse
 import datetime as dt
 import fcntl
+import importlib.util
 import json
 import os
 from pathlib import Path
 import shlex
 import socket
+import stat
 import subprocess
 import tempfile
 
@@ -35,6 +37,10 @@ SSH_OPTIONS = [
     "-o", "UserKnownHostsFile=/home/hannes/.ssh/known_hosts",
 ]
 MIRROR = "hannes@192.168.178.70"
+GENEALOGY_MIRROR_ENABLED = STATE / "genealogie-mirror-enabled"
+GENEALOGY_PRIMARY_MONITOR_ENABLED = STATE / "genealogie-primary-monitor-enabled"
+GENEALOGY_MIRROR_MONITOR_ENABLED = STATE / "genealogie-mirror-monitor-enabled"
+GENEALOGY_LEGACY_MONITOR_ENABLED = STATE / "genealogie-monitor-enabled"
 SLEEP_REQUEST = STATE / "mac2016-sleep-requested.json"
 LIFECYCLE_LOCK = Path("/run/lock/beelink-staging-control.lock")
 NIGHT_JOBS = ("gitlab-update-check", "apache", "gitlab", "owncloud", "mxserver", "matomo")
@@ -45,6 +51,8 @@ MAIL_HELPERS = (
     INSTALLED / "send-health-mail.py",
     Path("/Users/hannes/bin/send-health-mail.py"),
 )
+GENEALOGY_PROBE = ROOT / "genealogie-auth-probe.py"
+MONITOR_REMOTE_TIMEOUT = 300
 
 
 def run(*args, **kwargs):
@@ -170,6 +178,85 @@ def sleep_check():
     print("mac2016 sleep requested after all scheduled jobs succeeded.", flush=True)
 
 
+def genealogy_marker_enabled(marker, label):
+    try:
+        info = marker.lstat()
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+        raise RuntimeError(
+            "Genealogy " + label + " monitor marker must be root-owned and not group/world writable")
+    return True
+
+
+def genealogy_monitor_enabled():
+    return genealogy_marker_enabled(GENEALOGY_LEGACY_MONITOR_ENABLED, "legacy")
+
+
+def genealogy_primary_monitor_enabled():
+    return (genealogy_monitor_enabled()
+            or genealogy_marker_enabled(GENEALOGY_PRIMARY_MONITOR_ENABLED, "primary"))
+
+
+def genealogy_mirror_monitor_enabled():
+    return (genealogy_monitor_enabled()
+            or genealogy_marker_enabled(GENEALOGY_MIRROR_MONITOR_ENABLED, "mirror"))
+
+
+def genealogy_mirror_enabled():
+    try:
+        info = GENEALOGY_MIRROR_ENABLED.lstat()
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+        raise RuntimeError(
+            "Genealogy mirror marker must be a root-owned regular file not writable by group or others")
+    return True
+
+
+def genealogy_protected_check(kind):
+    spec = importlib.util.spec_from_file_location("genealogy_auth_probe", GENEALOGY_PROBE)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("Genealogy authentication probe is unavailable")
+    probe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(probe)
+    probe.verify(kind, probe.credentials())
+
+
+def genealogy_primary_health(failures):
+    try:
+        enabled = genealogy_primary_monitor_enabled()
+    except (OSError, RuntimeError) as error:
+        failures.append("Genealogy monitor configuration: " + str(error))
+        return
+    if not enabled:
+        return
+    try:
+        genealogy_protected_check("primary")
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        failures.append("Protected genealogy primary check failed: " + str(error))
+
+
+def genealogy_mirror_health(failures):
+    try:
+        enabled = genealogy_mirror_monitor_enabled()
+    except (OSError, RuntimeError) as error:
+        failures.append("Genealogy monitor configuration: " + str(error))
+        return
+    if not enabled:
+        return
+    domain = "genealogie16.mxtracks.info"
+    try:
+        genealogy_protected_check("mirror")
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        if mac2016_sleep_expected():
+            try:
+                remote("true", timeout=MONITOR_REMOTE_TIMEOUT)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                return
+        failures.append("Protected genealogy mirror check failed: " + domain + ":8443 (" + str(error) + ")")
+
+
 def local_health():
     failures = []
     if not os.access(STATE, os.R_OK | os.X_OK):
@@ -211,6 +298,7 @@ def local_health():
                 failures.append(f"{domain}{path}: HTTP {code}")
         except subprocess.CalledProcessError:
             failures.append("TLS/HTTP failed: " + domain + path)
+    genealogy_primary_health(failures)
     now = dt.datetime.now().astimezone()
     for name in JOBS:
         if name == "monitor":
@@ -364,6 +452,10 @@ def wordpress():
         print("Verified WordPress mirror: " + domain, flush=True)
 
 
+def genealogy_mirror():
+    remote("/usr/bin/python3 /Users/hannes/bin/sync-genealogie-mirror.py")
+
+
 def execute(job):
     if job == "postgresql":
         run("bash", str(ROOT / "postgresql-backup.sh"), env=environment())
@@ -379,23 +471,27 @@ def execute(job):
         run("python3", str(INSTALLED / "suggest-beelink-gitlab-versions.py"))
     elif job == "apache":
         wordpress()
+        if genealogy_mirror_enabled():
+            genealogy_mirror()
     elif job == "monitor":
         failures = local_health()
         try:
             remote("docker info >/dev/null; "
                    "for c in apache-apache-1 apache-db-1 apache-owncloud-1 "
                    "apache-owncloud-db-1 apache-mxserver-1 apache-mxserver-db-1 gitlab16; do "
-                   'test "$(docker inspect -f \'{{.State.Running}}\' "$c")" = true; done')
-        except subprocess.CalledProcessError:
+                   'test "$(docker inspect -f \'{{.State.Running}}\' "$c")" = true; done',
+                   timeout=MONITOR_REMOTE_TIMEOUT)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
             if mac2016_sleep_expected():
                 try:
-                    remote("true")
-                except subprocess.CalledProcessError:
+                    remote("true", timeout=MONITOR_REMOTE_TIMEOUT)
+                except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
                     print("mac2016 is unreachable during its expected sleep period.", flush=True)
                 else:
                     failures.append("mac2016 is reachable but its Docker standby services are unavailable")
             else:
                 failures.append("mac2016 SSH/Docker/standby application unavailable")
+        genealogy_mirror_health(failures)
         if failures:
             raise RuntimeError("\n".join(failures))
         print("beelink and mac2016 services, TLS and job freshness checked.", flush=True)
@@ -518,6 +614,7 @@ def install():
              INSTALLED / "suggest-beelink-gitlab-versions.py"),
             (ROOT / "postgresql-backup.sh", INSTALLED / "postgresql-backup.sh"),
             (ROOT / "sync-matomo.py", INSTALLED / "sync-matomo.py"),
+            (ROOT / "genealogie-domain-audit.php", INSTALLED / "genealogie-domain-audit.php"),
             (ROOT.parent / "owncloud/sync-beelink.sh", INSTALLED / "owncloud/sync-beelink.sh"),
             (ROOT.parent / "mxserver/sync-beelink.sh", INSTALLED / "mxserver/sync-beelink.sh")):
         target.parent.mkdir(mode=0o700, exist_ok=True)

@@ -57,6 +57,10 @@ class IntranetTest(unittest.TestCase):
                       if '<th scope="row">MXServer / GlassFish</th>' in row)
         self.assertIn("https://www.mxtracks.info/backend/MXServer/rest/tracks/", mx_row)
         self.assertIn("https://www16.mxtracks.info:8443/backend/MXServer/rest/tracks/", mx_row)
+        genealogy_row = next(row for row in PAGE.HTML.splitlines()
+                             if '<th scope="row">Genealogie Entwicklung</th>' in row)
+        self.assertIn("https://genealogie.mxtracks.info/wordpress/", genealogy_row)
+        self.assertIn("https://genealogie16.mxtracks.info:8443/wordpress/", genealogy_row)
 
     def test_update_is_atomic_and_idempotent(self):
         with tempfile.TemporaryDirectory() as temporary:

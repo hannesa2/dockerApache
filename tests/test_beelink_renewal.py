@@ -50,10 +50,69 @@ class BeelinkRenewalTest(unittest.TestCase):
                     patch.object(RENEW.subprocess, "run",
                                  return_value=CompletedProcess([], 1, "masked\n")):
                 RENEW.validate()
+                for name in RENEW.MIRRORS:
+                    (config / "renewal" / (name + ".conf")).write_text(text)
+                RENEW.validate()
+                genealogy = config / "renewal" / (RENEW.GENEALOGY + ".conf")
+                genealogy.write_text(text)
+                with self.assertRaisesRegex(RuntimeError, "incomplete"):
+                    RENEW.validate()
+                mirror = config / "renewal" / (RENEW.GENEALOGY_MIRROR + ".conf")
+                mirror.write_text(text)
+                RENEW.validate()
+                self.assertNotIn(RENEW.GENEALOGY, RENEW.primary_lineages())
+                self.assertNotIn(RENEW.GENEALOGY_MIRROR, RENEW.mirror_lineages())
+                with patch.object(RENEW, "genealogy_deploy_enabled", return_value=True):
+                    self.assertEqual(RENEW.primary_lineages()[RENEW.GENEALOGY], RENEW.GENEALOGY)
+                    self.assertIn(RENEW.GENEALOGY_MIRROR, RENEW.mirror_lineages())
                 renewal.write_text(text.replace(
                     "[acme_renewal_info]", "post_hook = systemctl start apache2\n[acme_renewal_info]"))
                 with self.assertRaisesRegex(RuntimeError, "hook/installer"):
                     RENEW.validate()
+
+    def test_deployment_markers_require_safe_owner_and_both_lineages(self):
+        with tempfile.TemporaryDirectory() as temporary, \
+                patch.object(RENEW, "STATE", Path(temporary)), \
+                patch.object(RENEW, "genealogy_enabled", return_value=True):
+            marker = Path(temporary) / "genealogy-primary-deploy-enabled"
+            self.assertFalse(RENEW.genealogy_deploy_enabled("primary"))
+            marker.symlink_to("missing")
+            with self.assertRaisesRegex(RuntimeError, "Unsafe"):
+                RENEW.genealogy_deploy_enabled("primary")
+            marker.unlink()
+            marker.touch()
+            marker.chmod(0o666)
+            with self.assertRaisesRegex(RuntimeError, "Unsafe"):
+                RENEW.genealogy_deploy_enabled("primary")
+            marker.chmod(0o600)
+            info = marker.lstat()
+            from types import SimpleNamespace
+            root_owned = SimpleNamespace(st_mode=info.st_mode, st_uid=0)
+            with patch.object(Path, "lstat", return_value=root_owned):
+                self.assertTrue(RENEW.genealogy_deploy_enabled("primary"))
+                with patch.object(RENEW, "genealogy_enabled", return_value=False):
+                    with self.assertRaisesRegex(RuntimeError, "without both lineages"):
+                        RENEW.genealogy_deploy_enabled("primary")
+            with patch.object(RENEW, "genealogy_deploy_enabled",
+                              side_effect=lambda kind: kind == "primary"):
+                self.assertIn(RENEW.GENEALOGY, RENEW.primary_lineages())
+                self.assertNotIn(RENEW.GENEALOGY_MIRROR, RENEW.mirror_lineages())
+
+    def test_interrupted_import_requires_safe_recovery_helpers(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            journal = root / "genealogy-import/import-journal.json"
+            journal.parent.mkdir()
+            journal.touch()
+            helpers = root / "helpers"
+            helpers.mkdir()
+            (helpers / "renew-beelink-certificates.py").symlink_to("missing")
+            with patch.object(RENEW, "STATE", root), \
+                    patch.object(RENEW, "IMPORT_HELPERS", helpers):
+                with self.assertRaisesRegex(RuntimeError, "Unsafe certificate recovery helper"):
+                    RENEW.recover_certificate_import()
+                journal.unlink()
+                RENEW.recover_certificate_import()
 
     def test_standalone_failure_restores_http_without_stopping_https(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -179,8 +238,8 @@ class BeelinkRenewalTest(unittest.TestCase):
             directory.mkdir(parents=True)
             archive = config / "archive/mirror"
             archive.mkdir(parents=True)
-            for name in ("fullchain.pem", "privkey.pem"):
-                (archive / name).write_text("fixture")
+            for name in RENEW.FILES:
+                (archive / name).write_text("fixturefixture" if name == "fullchain.pem" else "fixture")
                 (directory / name).symlink_to(archive / name)
             (config / "renewal").mkdir()
             (config / "renewal/mirror.conf").touch()
@@ -208,6 +267,72 @@ class BeelinkRenewalTest(unittest.TestCase):
             self.assertIn("StrictHostKeyChecking=yes", ssh)
             self.assertIn("HostKeyAlias=mac2016", ssh)
             self.assertEqual(ssh[-2:], ("hannes@192.168.178.70", "mirror"))
+
+    def test_genealogy_mirror_uses_https_port_8443(self):
+        from unittest.mock import MagicMock
+        with tempfile.TemporaryDirectory() as temporary:
+            config = Path(temporary)
+            (config / "renewal").mkdir()
+            for name in ("mirror", RENEW.GENEALOGY, RENEW.GENEALOGY_MIRROR):
+                (config / "renewal" / (name + ".conf")).touch()
+            for name in ("mirror", RENEW.GENEALOGY_MIRROR):
+                directory = config / "live" / name
+                directory.mkdir(parents=True)
+                archive = config / "archive" / name
+                archive.mkdir(parents=True)
+                for filename in RENEW.FILES:
+                    (archive / filename).write_text("fixturefixture" if filename == "fullchain.pem" else "fixture")
+                    (directory / filename).symlink_to(archive / filename)
+            context = MagicMock()
+            context.wrap_socket.return_value.__enter__.return_value.getpeercert.return_value = b"DER"
+            with patch.object(RENEW, "CONFIG", config), \
+                    patch.object(RENEW, "MIRRORS", ("mirror",)), \
+                    patch.object(RENEW, "genealogy_deploy_enabled", return_value=True), \
+                    patch.object(RENEW, "run"), \
+                    patch.object(RENEW, "capture", return_value="matching"), \
+                    patch.object(RENEW.subprocess, "check_output", return_value=b"DER"), \
+                    patch.object(RENEW.socket, "create_connection", return_value=MagicMock()) as connect, \
+                    patch.object(RENEW.ssl, "create_default_context", return_value=context):
+                RENEW.deploy_mirrors()
+            connect.assert_any_call(("192.168.178.70", 8443), timeout=5)
+
+    def test_bad_mirror_certificate_is_rejected_before_remote_deployment(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            config = Path(temporary)
+            (config / "renewal").mkdir()
+            (config / "renewal/mirror.conf").touch()
+            with patch.object(RENEW, "CONFIG", config), \
+                    patch.object(RENEW, "MIRRORS", ("mirror",)), \
+                    patch.object(RENEW, "validate_certificate",
+                                 side_effect=RuntimeError("invalid chain")), \
+                    patch.object(RENEW, "run") as run:
+                with self.assertRaisesRegex(RuntimeError, "invalid chain"):
+                    RENEW.deploy_mirrors()
+                run.assert_not_called()
+
+    def test_primary_validation_failure_leaves_served_links_untouched(self):
+        with patch.object(RENEW, "material", side_effect=RuntimeError("invalid certificate")), \
+                patch.object(RENEW, "reload_consumers") as reload, \
+                patch.object(RENEW, "verify_served") as verify:
+            with self.assertRaisesRegex(RuntimeError, "invalid certificate"):
+                RENEW.deploy()
+            reload.assert_not_called()
+            verify.assert_not_called()
+
+    def test_all_mirror_certificates_are_validated_before_any_deployment(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            config = Path(temporary)
+            (config / "renewal").mkdir()
+            (config / "renewal/mirror.conf").touch()
+            with patch.object(RENEW, "CONFIG", config), \
+                    patch.object(RENEW, "MIRRORS", ("mirror",)), \
+                    patch.object(RENEW, "mirror_lineages", return_value=("mirror", "second")), \
+                    patch.object(RENEW, "validate_certificate",
+                                 side_effect=[b"valid", RuntimeError("invalid second certificate")]), \
+                    patch.object(RENEW, "run") as run:
+                with self.assertRaisesRegex(RuntimeError, "invalid second certificate"):
+                    RENEW.deploy_mirrors()
+                run.assert_not_called()
 
     def test_failed_mail_submission_is_not_silently_accepted(self):
         with patch.object(RENEW.subprocess, "run", side_effect=RuntimeError("mail failed")):

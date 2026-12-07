@@ -36,6 +36,9 @@ elif name == "docker":
         print("/daten/beelink-runtime/wordpress/www")
     else:
         print("true")
+elif name == "curl":
+    if "--write-out" in args:
+        print("503" if os.environ.get("TEST_BLOCKED") == "1" else "200")
 elif name == "backintime":
     history = root / "destination/backintime/beelink/root/1"
     if "backup" in args:

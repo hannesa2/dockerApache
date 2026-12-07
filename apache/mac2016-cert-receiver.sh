@@ -3,7 +3,7 @@ set -euo pipefail
 export LC_ALL=C LANG=C
 
 case "${SSH_ORIGINAL_COMMAND:-}" in
-    dev16.mxtracks.info|www16.mxtracks.info|git16.mxtracks.info)
+    dev16.mxtracks.info|www16.mxtracks.info|git16.mxtracks.info|genealogie16.mxtracks.info)
         site="$SSH_ORIGINAL_COMMAND"
         ;;
     *)

@@ -5,11 +5,13 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import datetime as dt
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
 import shutil
 import socket
+import stat
 import subprocess
 import tempfile
 
@@ -29,7 +31,13 @@ PREVIOUS_PAGE_SHA256 = {
 }
 MAC = "192.168.178.70"
 BEELINK = "192.168.178.142"
+GENEALOGY_MARKER = Path("/daten/beelink-runtime/wordpress/genealogie-monitor-enabled")
+GENEALOGY_PRIMARY_MARKER = Path(
+    "/daten/beelink-runtime/wordpress/genealogie-primary-monitor-enabled")
+GENEALOGY_MIRROR_MARKER = Path(
+    "/daten/beelink-runtime/wordpress/genealogie-mirror-monitor-enabled")
 JOB_STATE = Path("/var/lib/beelink-jobs")
+GENEALOGY_PROBE = ROOT / "genealogie-auth-probe.py"
 MIRROR_JOBS = (
     ("apache", "WordPress"),
     ("gitlab", "GitLab Standby-Backup"),
@@ -45,7 +53,7 @@ After=network-online.target
 Type=oneshot
 UMask=0077
 ExecStart=/usr/bin/python3 /usr/local/libexec/beelink-intranet-status/beelink-intranet-status.py --collect
-TimeoutStartSec=45s
+TimeoutStartSec=90s
 """
 TIMER = """[Unit]
 Description=Refresh beelink intranet endpoint status
@@ -84,6 +92,37 @@ CHECKS = (
     ("mac2016", "Home Assistant", f"http://{MAC}:8123/", MAC, (200, 301, 302, 401), False),
     ("mac2016", "Nextcloud", f"http://{MAC}:8082/status.php", MAC, (200,), False),
 )
+GENEALOGY_PRIMARY_CHECKS = (
+    ("beelink", "Genealogie Entwicklung", "https://genealogie.mxtracks.info/wordpress/", BEELINK, (200, 301, 302), False),
+)
+GENEALOGY_MIRROR_CHECKS = (
+    ("mac2016", "Genealogie Entwicklung", "https://genealogie16.mxtracks.info:8443/wordpress/", MAC, (200, 301, 302), False),
+)
+GENEALOGY_CHECKS = GENEALOGY_PRIMARY_CHECKS + GENEALOGY_MIRROR_CHECKS
+
+
+def genealogy_marker_enabled(marker):
+    try:
+        info = marker.lstat()
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+        raise RuntimeError("Genealogy monitor marker must be a root-owned regular file not writable by group or others")
+    return True
+
+
+def genealogy_monitor_enabled():
+    return (genealogy_primary_monitor_enabled() or genealogy_mirror_monitor_enabled())
+
+
+def genealogy_primary_monitor_enabled():
+    return (genealogy_marker_enabled(GENEALOGY_MARKER)
+            or genealogy_marker_enabled(GENEALOGY_PRIMARY_MARKER))
+
+
+def genealogy_mirror_monitor_enabled():
+    return (genealogy_marker_enabled(GENEALOGY_MARKER)
+            or genealogy_marker_enabled(GENEALOGY_MIRROR_MARKER))
 
 
 def run(*args, **kwargs):
@@ -120,6 +159,22 @@ def probe(check):
     if not code.isdigit():
         return {"host": host, "name": name, "ok": False, "detail": "Ungültige HTTP-Antwort"}
     return {"host": host, "name": name, "ok": int(code) in allowed, "detail": f"HTTP {code}"}
+
+
+def protected_genealogy_probe(check):
+    host, name = check[:2]
+    kind = "primary" if host == "beelink" else "mirror"
+    try:
+        spec = importlib.util.spec_from_file_location("genealogy_intranet_auth_probe", GENEALOGY_PROBE)
+        if spec is None or spec.loader is None:
+            raise RuntimeError("Genealogy authentication probe is unavailable")
+        probe_module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(probe_module)
+        probe_module.verify(kind, probe_module.credentials())
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        print(f"Genealogy protected {kind} check failed: {error}", flush=True)
+        return {"host": host, "name": name, "ok": False, "detail": "Geschützter Zugriff fehlgeschlagen"}
+    return {"host": host, "name": name, "ok": True, "detail": "Geschützter Zugriff geprüft"}
 
 
 def atomic_write(path, text):
@@ -199,7 +254,7 @@ def previous_successes(path):
 
 
 def timed_probe(check):
-    result = probe(check)
+    result = protected_genealogy_probe(check) if check in GENEALOGY_CHECKS else probe(check)
     result["url"] = check[2]
     result["checked_at"] = timestamp()
     return result
@@ -271,8 +326,25 @@ def disk_report():
 def collect():
     check_mount()
     previous = previous_successes(DIRECTORY / "status.json")
+    try:
+        primary_enabled = genealogy_primary_monitor_enabled()
+        mirror_enabled = genealogy_mirror_monitor_enabled()
+    except (OSError, RuntimeError) as error:
+        active_checks = CHECKS
+        marker_error = str(error)
+    else:
+        active_checks = CHECKS
+        if primary_enabled:
+            active_checks += GENEALOGY_PRIMARY_CHECKS
+        if mirror_enabled:
+            active_checks += GENEALOGY_MIRROR_CHECKS
+        marker_error = None
     with ThreadPoolExecutor(max_workers=16) as executor:
-        checks = list(executor.map(timed_probe, CHECKS))
+        checks = list(executor.map(timed_probe, active_checks))
+    if marker_error:
+        checks.append({"host": "beelink", "name": "Genealogie Überwachung",
+                       "ok": False, "detail": marker_error,
+                       "url": "", "checked_at": timestamp()})
     for check in checks:
         check["last_success"] = (check["checked_at"] if check["ok"]
                                  else previous.get((check["host"], check["name"])))

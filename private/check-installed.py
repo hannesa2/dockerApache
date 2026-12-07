@@ -40,6 +40,11 @@ GROUPS = {
     },
 }
 OPTIONAL = {
+    "beelink-jobs/genealogie-auth-probe.py": "monitoring/genealogie-auth-probe.py",
+    "owncloud-backintime/backup-genealogie-beelink.sh": "owncloud/backup-genealogie-beelink.sh",
+    "owncloud-backintime/genealogie-snapshot-tree.py": "owncloud/genealogie-snapshot-tree.py",
+    "beelink-genealogie-backup/backup.sh": "genealogie/backup.sh",
+    "beelink-genealogie-backup/enable-backup.py": "genealogie/enable-backup.py",
     "beelink-config-backup/send-health-mail.py": "monitoring/send-health-mail.py",
     "owncloud-backintime/send-health-mail.py": "monitoring/send-health-mail.py",
 }
@@ -57,7 +62,9 @@ PINNED = {LIBEXEC / "beelink-staging/prepare-beelink-gitlab-runner.py"}
 INSTALLERS = {
     "beelink-staging": (
         "monitoring/control-beelink-staging.py", "--install-prepared",
-        "Updates helpers without restarting production; existing staging checks must pass.",
+        "Updates helpers without restarting production; existing staging checks must pass. "
+        "If production network attachments fail those checks, inspect the differences; "
+        "do not remove networks or stop production just to satisfy this installer.",
     ),
     "beelink-config-backup": (
         "monitoring/backup-beelink-config.py", "--install-weekly",
@@ -77,6 +84,13 @@ INSTALLERS = {
 def update_hint(installed, source):
     group = "beelink-jobs" if installed == STATUS_HELPER else next(
         (name for name in INSTALLERS if LIBEXEC / name in installed.parents), None)
+    if group == "beelink-staging":
+        command = shlex.join(["sudo", "diff", "-u", "--", str(installed), str(source)])
+        print(f"HINT: Review the staging helper difference first: {command}", file=sys.stderr)
+        print("HINT: The staging installer requires the original network layout; "
+              "do not stop production or remove network attachments to update a helper.",
+              file=sys.stderr)
+        return
     if group is not None:
         script, option, note = INSTALLERS[group]
         command = shlex.join(["sudo", "python3", str(ROOT / script), option])
