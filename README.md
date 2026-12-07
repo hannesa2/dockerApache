@@ -350,6 +350,9 @@ Production runs on **beelink**; **mac2016** is the standby mirror. The
 beelink systemd jobs back up PostgreSQL and synchronize Apache/WordPress,
 GitLab, ownCloud, MXServer, and Matomo to mac2016. They share lifecycle locks,
 verify the encrypted data mount, and report job status and failures.
+The Matomo mirror sync replaces the mirror without saving a pre-sync database
+or configuration copy on mac2016. Existing copies are not removed automatically;
+the mirror is not an independent backup.
 
 Certificate renewal and deployment are managed on beelink by
 `monitoring/renew-beelink-certificates.py` and the

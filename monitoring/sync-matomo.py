@@ -10,7 +10,6 @@ import shlex
 import subprocess
 import sys
 import tempfile
-import datetime as dt
 
 SOURCE = Path(os.environ.get(
     "MATOMO_SOURCE_DIR", "/daten/beelink-runtime/matomo/www/piwik"))
@@ -74,15 +73,6 @@ def synchronize(apply):
     if not apply:
         print("Preflight passed; no database or files changed")
         return
-    timestamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
-    backup = f"/Users/hannes/.local/state/matomo-mirror/pre-sync-{timestamp}"
-    remote(f"umask 077; mkdir -p {shlex.quote(backup)} && chmod 700 {shlex.quote(backup)} && "
-           f"cp {TARGET}/config/config.ini.php {backup}/config.ini.php && "
-           f"chmod 600 {backup}/config.ini.php && "
-           "docker exec apache-db-1 sh -c "
-           + shlex.quote('MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysqldump -uroot '
-                        '--single-transaction --no-tablespaces matomo_mirror')
-           + f" > {backup}/database.sql && chmod 600 {backup}/database.sql")
     # Keep the mirror inaccessible throughout replacement, including on failure.
     access_file = shlex.quote(f"{TARGET}/.htaccess")
     remote(f"if test -L {access_file}; then "
@@ -163,7 +153,7 @@ def synchronize(apply):
                'import sys;s=sys.stdin.read();'
                'assert "<?php" not in s and ("Matomo" in s or "matomo" in s)'
            ))
-    print(f"Matomo {version} mirrored successfully; backup: {backup}", flush=True)
+    print(f"Matomo {version} mirrored successfully; no mirror backup created", flush=True)
 
 
 if __name__ == "__main__":
