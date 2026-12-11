@@ -100,6 +100,33 @@ blocks further syncs. Successful syncs remove their temporary rollback data;
 there is no automatic archive retention on mac2016. The last successful refresh
 is recorded in `/Users/hannes/server/genealogie-mirror/sync-status.json`.
 
+The mirror's active plugin is mounted read-only from the existing
+`/Users/hannes/git/genealogical-tree` checkout on mac2016. This is independent
+of the plugin files copied from beelink, so changing the local checkout also
+changes the plugin used by `genealogie16`; the daily mirror sync does not reset
+that selection. To select a version, run on mac2016 as `hannes`:
+
+```bash
+git -C ~/git/genealogical-tree status --short --branch
+git -C ~/git/genealogical-tree fetch origin --tags
+git -C ~/git/genealogical-tree switch --detach <tag-or-commit>
+git -C ~/git/genealogical-tree submodule update --init --recursive --checkout
+```
+
+If that version changes Composer dependencies, refresh `vendor/` with Composer
+in the checkout. Then recreate only the mirror WordPress container to reload
+PHP and the selected plugin:
+
+```bash
+docker compose --project-directory ~/server/genealogie-mirror \
+  -f ~/server/genealogie-mirror/compose.yml up -d --force-recreate wordpress
+```
+
+Use `git switch <branch>` to return to a branch. Keep any local edits; Git will
+refuse a switch that would overwrite them. The mirror sync replaces its
+database with a fresh source copy, so plugin-generated test data is not
+persistent across a sync.
+
 Install the sync helper as `/Users/hannes/bin/sync-genealogie-mirror.py` on
 mac2016. To activate it after `dev16` and `www16` in the existing daily 03:05
 beelink Apache mirror job, run `monitoring/enable-genealogie-mirror-sync.py`

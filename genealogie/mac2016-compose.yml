@@ -24,6 +24,12 @@ services:
     volumes:
       - ./site:/var/www/html
       - ./backend.conf:/etc/apache2/sites-enabled/genealogie.conf:ro
+      - type: bind
+        source: /Users/hannes/git/genealogical-tree
+        target: /var/www/html/wordpress/wp-content/plugins/genealogical-tree-develop
+        read_only: true
+        bind:
+          create_host_path: false
     networks:
       database:
       frontend:

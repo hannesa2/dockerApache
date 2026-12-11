@@ -22,6 +22,17 @@ ENABLE = load("genealogy_sync_enable", "monitoring/enable-genealogie-mirror-sync
 
 
 class GenealogySyncTest(unittest.TestCase):
+    def test_mirror_mounts_the_local_plugin_checkout_readonly(self):
+        compose = (BASE / "genealogie/mac2016-compose.yml").read_text()
+        self.assertIn("source: /Users/hannes/git/genealogical-tree", compose)
+        self.assertIn(
+            "target: /var/www/html/wordpress/wp-content/plugins/"
+            "genealogical-tree-develop",
+            compose,
+        )
+        self.assertIn("        read_only: true", compose)
+        self.assertIn("          create_host_path: false", compose)
+
     def test_activation_preserves_other_functions_and_is_idempotent(self):
         text = (BASE / "monitoring/beelink-jobs.py").read_text()
         updated = ENABLE.migrated(text)
