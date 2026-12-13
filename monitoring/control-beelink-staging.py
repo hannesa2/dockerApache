@@ -18,6 +18,7 @@ RUNTIME = Path("/daten/beelink-runtime")
 LIBEXEC = Path("/usr/local/libexec/beelink-staging")
 UNIT = Path("/etc/systemd/system/beelink-production.service")
 DATABASE_SOURCE = Path("/daten/beelink-staging/compose.json")
+GENEALOGIE_NETWORK = "beelink_genealogie_dedicated_private"
 STACKS = (
     ("beelink-databases", RUNTIME / "database-compose.json",
      ("mxserver", "cameras", "owncloud", "apache-mysql", "native-mysql")),
@@ -78,6 +79,31 @@ def dns_bindings():
             for host_ip in ("192.168.178.142", "fdf4:be15:98e0:0:7a55:36ff:fe0e:d07e")]
         for port, protocol in ((53, "udp"), (53, "tcp"), (853, "tcp"))
     }
+
+
+def validate_genealogie_network():
+    network = json.loads(capture("docker", "network", "inspect", GENEALOGIE_NETWORK))[0]
+    allowed = {"beelink-frontend-frontend-1", "beelink-genealogie-apache-1",
+               "beelink-genealogie-database-1"}
+    members = network.get("Containers") or {}
+    if (network.get("Driver") != "bridge" or not network.get("Internal")
+            or (network.get("Labels") or {}).get("com.docker.compose.project")
+            != "beelink-genealogie"
+            or any(item.get("Name") not in allowed for item in members.values())):
+        raise RuntimeError("Genealogy network must remain private to its approved services")
+
+
+def approved_container_networks(project, service, actual_networks):
+    expected = {
+        "beelink-dns_resolver" if project == "beelink-dns"
+        else "beelink-databases_isolated"}
+    if (project == "beelink-apps" and service == "gitlab") \
+            or project == "beelink-wordpress":
+        expected.add(project + "_egress")
+    if project == "beelink-frontend" and GENEALOGIE_NETWORK in actual_networks:
+        validate_genealogie_network()
+        expected.add(GENEALOGIE_NETWORK)
+    return expected
 
 
 def validate_config(project, config, services):
@@ -179,12 +205,8 @@ def preflight(allow_stopped_recreation=False):
         for service in services:
             name = project + "-" + service + "-1"
             details = json.loads(capture("docker", "inspect", name))[0]
-            expected_networks = {
-                "beelink-dns_resolver" if project == "beelink-dns"
-                else "beelink-databases_isolated"}
-            if (project == "beelink-apps" and service == "gitlab") \
-                    or project == "beelink-wordpress":
-                expected_networks.add(project + "_egress")
+            actual_networks = set(details["NetworkSettings"]["Networks"])
+            expected_networks = approved_container_networks(project, service, actual_networks)
             expected_bindings = {}
             if project == "beelink-apps" and service == "gitlab":
                 expected_bindings = {
@@ -194,7 +216,7 @@ def preflight(allow_stopped_recreation=False):
             if (details["HostConfig"]["RestartPolicy"]["Name"] != "no"
                     or normalized_bindings(details["HostConfig"].get("PortBindings") or {})
                     != normalized_bindings(expected_bindings)
-                    or set(details["NetworkSettings"]["Networks"]) != expected_networks):
+                    or actual_networks != expected_networks):
                 raise RuntimeError("Existing container bypasses staging restrictions: " + name)
             if project == "beelink-artifacts":
                 mounts = {mount["Destination"]: mount["RW"] for mount in details["Mounts"]}

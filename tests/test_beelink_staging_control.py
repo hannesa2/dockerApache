@@ -359,6 +359,33 @@ class BeelinkStagingControlTest(unittest.TestCase):
         self.assertNotEqual(CONTROL.normalized_bindings(actual),
                             CONTROL.normalized_bindings(expected))
 
+    def test_genealogie_network_exception_is_internal_and_scoped(self):
+        valid = {"Driver": "bridge", "Internal": True,
+                 "Labels": {"com.docker.compose.project": "beelink-genealogie"},
+                 "Containers": {"frontend": {"Name": "beelink-frontend-frontend-1"},
+                                "app": {"Name": "beelink-genealogie-apache-1"}}}
+        with patch.object(CONTROL, "capture", return_value=json.dumps([valid])):
+            CONTROL.validate_genealogie_network()
+        for key, value in (("Internal", False), ("Driver", "host"),
+                           ("Labels", {"com.docker.compose.project": "other"}),
+                           ("Containers", {"unexpected": {"Name": "other-container"}})):
+            candidate = {**valid, key: value}
+            with self.subTest(key=key), \
+                    patch.object(CONTROL, "capture",
+                                 return_value=json.dumps([candidate])):
+                with self.assertRaisesRegex(RuntimeError, "Genealogy network"):
+                    CONTROL.validate_genealogie_network()
+        with patch.object(CONTROL, "capture", return_value=json.dumps([valid])):
+            approved = CONTROL.approved_container_networks(
+                "beelink-frontend", "frontend",
+                {"beelink-databases_isolated", CONTROL.GENEALOGIE_NETWORK})
+        self.assertEqual(approved, {"beelink-databases_isolated",
+                                    CONTROL.GENEALOGIE_NETWORK})
+        self.assertEqual(CONTROL.approved_container_networks(
+            "beelink-frontend", "frontend",
+            {"beelink-databases_isolated", "beelink_genealogie_private"}),
+            {"beelink-databases_isolated"})
+
     def test_application_egress_and_ssh_publication_are_exactly_scoped(self):
         candidate = {"name": "beelink-apps", "services": {
             "gitlab": {"restart": "no", "networks": ["isolated", "egress"],

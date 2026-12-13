@@ -187,6 +187,18 @@ class BeelinkJobsTest(unittest.TestCase):
             wordpress.assert_called_once()
             mirror.assert_not_called()
 
+    def test_wordpress_mirror_probe_retries_transient_http_errors(self):
+        with patch.object(JOBS, "remote") as remote:
+            JOBS.verify_wordpress_mirror("www16.mxtracks.info")
+        command = remote.call_args.args[0]
+        self.assertIn("--retry 5 --retry-delay 5 --retry-max-time 60", command)
+        self.assertIn("--max-time 40", command)
+        self.assertIn("https://www16.mxtracks.info:8443/wordpress/", command)
+        with patch.object(JOBS, "remote",
+                          side_effect=subprocess.CalledProcessError(22, "curl")):
+            with self.assertRaises(subprocess.CalledProcessError):
+                JOBS.verify_wordpress_mirror("www16.mxtracks.info")
+
     def test_genealogy_sync_uses_only_isolated_mirror_helper(self):
         with patch.object(JOBS, "run") as run, \
                 patch.object(JOBS, "remote") as remote:

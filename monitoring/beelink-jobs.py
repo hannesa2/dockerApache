@@ -397,6 +397,13 @@ def gitlab():
     print("GitLab standby backup completed: " + backup_id, flush=True)
 
 
+def verify_wordpress_mirror(domain):
+    remote(
+        "curl --noproxy '*' -fsS --retry 5 --retry-delay 5 --retry-max-time 60 "
+        f"--max-time 40 --resolve {domain}:8443:127.0.0.1 "
+        f"https://{domain}:8443/wordpress/ >/dev/null")
+
+
 def wordpress():
     for subdir, schema, domain in (
             ("dev.mxtracks", "wordpress", "dev16.mxtracks.info"),
@@ -446,9 +453,8 @@ def wordpress():
                f"https://{domain}:8443/wordpress; "
                "docker exec apache-apache-1 wp --allow-root --skip-plugins --skip-themes "
                f"--path=/var/www/html/{subdir}/wordpress core update-db; "
-               f"rm {target}/wordpress/.maintenance; "
-               f"curl --noproxy '*' -fsS --max-time 40 --resolve {domain}:8443:127.0.0.1 "
-               f"https://{domain}:8443/wordpress/ >/dev/null")
+               f"rm {target}/wordpress/.maintenance")
+        verify_wordpress_mirror(domain)
         print("Verified WordPress mirror: " + domain, flush=True)
 
 
