@@ -9,6 +9,7 @@ STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/systems-health-monitor"
 STATE_FILE="$STATE_DIR/mac2016-failed-checks"
 LOCK_DIR="$STATE_DIR/mac2016-check.lock"
 MAIL_HELPER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/send-health-mail.py"
+DOCKER_HELPER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/check-mac2016-docker.py"
 
 mkdir -p "$STATE_DIR"
 chmod 0700 "$STATE_DIR"
@@ -52,35 +53,18 @@ record() {
     printf '%s|%s|%s\n' "$1" "$2" "$3" | tee -a "$checks_file"
 }
 
-check_container() {
-    local host="$1"
-    local name="$2"
-    local status state health
-    if ! status="$(docker inspect --format '{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$name" 2>/dev/null)"; then
-        record FAIL "$host container $name" "missing or Docker unavailable"
-        return
-    fi
-
-    IFS='|' read -r state health <<< "$status"
-    if [[ "$state" == running && ( "$health" == healthy || "$health" == none ) ]]; then
-        if [[ "$health" == none ]]; then
-            record OK "$host container $name" "running"
-        else
-            record OK "$host container $name" "running (healthy)"
-        fi
-    else
-        record FAIL "$host container $name" "state=$state health=$health"
-    fi
-}
-
 check_http() {
     local name="$1"
     local url="$2"
     local resolve="${3:-}"
     local max_time="${4:-8}"
+    local verify_certificate="${5:-false}"
     local code
-    local options=(--silent --insecure --output /dev/null --write-out '%{http_code}' \
+    local options=(--silent --output /dev/null --write-out '%{http_code}' \
         --connect-timeout 3 --max-time "$max_time")
+    if [[ "$verify_certificate" != true ]]; then
+        options+=(--insecure)
+    fi
     if [[ -n "$resolve" ]]; then
         options+=(--resolve "$resolve")
     fi
@@ -96,9 +80,9 @@ check_http() {
     esac
 }
 
-if [[ ! -r "$MAIL_HELPER" || ! -x /usr/sbin/sendmail ]] ||
+if [[ ! -r "$MAIL_HELPER" || ! -r "$DOCKER_HELPER" || ! -x /usr/sbin/sendmail ]] ||
     ! command -v python3 >/dev/null; then
-    echo "ERROR: Python mail helper or sendmail is unavailable." >&2
+    echo "ERROR: Python helpers or sendmail are unavailable." >&2
     exit 1
 fi
 
@@ -109,10 +93,16 @@ else
     record FAIL "mac2016 host identity" "expected mac2016; got $host_name"
 fi
 
-if docker info >/dev/null 2>&1; then
-    record OK "mac2016 OrbStack/Docker" "available"
+docker_report="$(python3 "$DOCKER_HELPER" 2>&1)"
+docker_status=$?
+if [[ "$docker_report" == *"|"* ]]; then
+    while IFS='|' read -r result name detail; do
+        [[ -n "$result" ]] && record "$result" "$name" "$detail"
+    done <<< "$docker_report"
+elif (( docker_status != 0 )); then
+    record FAIL "mac2016 OrbStack/Docker" "$docker_report"
 else
-    record FAIL "mac2016 OrbStack/Docker" "unavailable"
+    record FAIL "mac2016 OrbStack/Docker" "health probe returned no result"
 fi
 
 if mount | grep -qE ' on /Volumes/SamsungT5_1T( |/)'; then
@@ -140,25 +130,10 @@ else
     record FAIL "mac2016 SSH service" "not listening on port 22"
 fi
 
-mac_containers=(
-    apache-apache-1
-    apache-db-1
-    apache-github-artifacts-1
-    apache-owncloud-1
-    apache-owncloud-db-1
-    apache-mxserver-1
-    apache-mxserver-db-1
-    apache-mxserver-mail-1
-    nextcloud-nextcloud-1
-    nextcloud-db-1
-    nextcloud-redis-1
-    gitlab16
-)
-for container in "${mac_containers[@]}"; do
-    check_container "mac2016" "$container"
-done
-
 check_http "mac2016 Apache" "http://127.0.0.1:9080/"
+check_http "mac2016 Genealogie mirror" \
+    "https://genealogie16.mxtracks.info:8443/wordpress/" \
+    "genealogie16.mxtracks.info:8443:127.0.0.1" 8 true
 check_http "mac2016 Nextcloud" "http://127.0.0.1:8082/status.php"
 check_http "mac2016 ownCloud" "https://www16.mxtracks.info:9443/owncloud/status.php" \
     "www16.mxtracks.info:9443:127.0.0.1"

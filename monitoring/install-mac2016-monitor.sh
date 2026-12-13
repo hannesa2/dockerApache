@@ -28,6 +28,7 @@ fi
 
 install -d -m 0750 "$INSTALL_DIR" "$STATE_DIR"
 install -m 0750 "$SCRIPT_DIR/check-beelink-homeassistant.sh" "$INSTALL_DIR/check-beelink-homeassistant.sh"
+install -m 0750 "$SCRIPT_DIR/check-mac2016-docker.py" "$INSTALL_DIR/check-mac2016-docker.py"
 install -m 0750 "$SOURCE_SCRIPT" "$INSTALL_SCRIPT"
 install -m 0750 "$SCRIPT_DIR/send-health-mail.py" "$INSTALL_DIR/send-health-mail.py"
 

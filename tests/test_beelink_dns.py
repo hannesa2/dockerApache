@@ -124,6 +124,7 @@ class BeelinkDnsTest(unittest.TestCase):
                     raise RuntimeError("probe failed")
 
             with patch.object(DNS, "WORK", root), patch.object(DNS, "INSTALLED", helper), \
+                    patch.object(DNS.apps, "capture", side_effect=("401", "401")) as capture, \
                     patch.object(DNS.apps, "run") as run, patch.object(DNS, "verify", side_effect=verify):
                 (root / "compose.json").write_text(json.dumps(DNS.compose_config("image")))
                 with self.assertRaisesRegex(RuntimeError, "probe failed"):
@@ -133,7 +134,7 @@ class BeelinkDnsTest(unittest.TestCase):
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
             recreations = [call for call in run.call_args_list if "--force-recreate" in call.args]
             self.assertEqual(len(recreations), 2)
-            self.assertEqual(len([call for call in run.call_args_list if "curl" in call.args]), 2)
+            self.assertEqual(capture.call_count, 2)
 
     def test_genealogy_configuration_survives_future_prepare(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -155,12 +156,14 @@ class BeelinkDnsTest(unittest.TestCase):
             helper = root / "installed"
             helper.write_bytes(Path(DNS.__file__).read_bytes())
             with patch.object(DNS, "WORK", root), patch.object(DNS, "INSTALLED", helper), \
+                    patch.object(DNS.apps, "capture", side_effect=("401", "401")) as capture, \
                     patch.object(DNS.apps, "run") as run, patch.object(DNS, "verify") as verify:
                 (root / "compose.json").write_text(json.dumps(DNS.compose_config("image")))
                 DNS.enable_genealogy("image")
                 self.assertEqual(path.read_text(), DNS.corefile(True))
                 verify.assert_called_once()
                 self.assertEqual(len([c for c in run.call_args_list if "--force-recreate" in c.args]), 1)
+                self.assertEqual(capture.call_count, 2)
 
     def test_migration_refuses_unavailable_site_without_touching_dns(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -170,12 +173,69 @@ class BeelinkDnsTest(unittest.TestCase):
             helper = root / "installed"
             helper.write_bytes(Path(DNS.__file__).read_bytes())
             with patch.object(DNS, "WORK", root), patch.object(DNS, "INSTALLED", helper), \
-                    patch.object(DNS.apps, "run", side_effect=RuntimeError("unavailable")) as run:
+                    patch.object(DNS.apps, "capture", side_effect=RuntimeError("unavailable")) as capture, \
+                    patch.object(DNS.apps, "run") as run:
                 (root / "compose.json").write_text(json.dumps(DNS.compose_config("image")))
                 with self.assertRaisesRegex(RuntimeError, "unavailable"):
                     DNS.enable_genealogy("image")
-                run.assert_called_once()
+                capture.assert_called_once()
+                run.assert_not_called()
                 self.assertEqual(path.read_text(), DNS.corefile())
+
+    def test_migration_accepts_auth_challenge_and_rejects_server_errors(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            path = root / "Corefile"
+            path.write_text(DNS.corefile())
+            helper = root / "installed"
+            helper.write_bytes(Path(DNS.__file__).read_bytes())
+            with patch.object(DNS, "WORK", root), patch.object(DNS, "INSTALLED", helper), \
+                    patch.object(DNS.apps, "capture", side_effect=("401", "503")), \
+                    patch.object(DNS.apps, "run") as run:
+                (root / "compose.json").write_text(json.dumps(DNS.compose_config("image")))
+                with self.assertRaisesRegex(RuntimeError, "returned HTTP 503"):
+                    DNS.enable_genealogy("image")
+            run.assert_not_called()
+            self.assertEqual(path.read_text(), DNS.corefile())
+
+    def test_disabling_genealogy_restores_baseline_dns_and_verifies(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            path = root / "Corefile"
+            path.write_text(DNS.corefile(True))
+            helper = root / "installed"
+            helper.write_bytes(Path(DNS.__file__).read_bytes())
+            with patch.object(DNS, "WORK", root), patch.object(DNS, "INSTALLED", helper), \
+                    patch.object(DNS.apps, "run") as run, patch.object(DNS, "verify") as verify:
+                (root / "compose.json").write_text(json.dumps(DNS.compose_config("image")))
+                DNS.disable_genealogy("image")
+            self.assertEqual(path.read_text(), DNS.corefile())
+            verify.assert_called_once()
+            self.assertEqual(len([c for c in run.call_args_list if "--force-recreate" in c.args]), 1)
+
+    def test_disabling_genealogy_rolls_back_if_baseline_verification_fails(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            path = root / "Corefile"
+            path.write_text(DNS.corefile(True))
+            helper = root / "installed"
+            helper.write_bytes(Path(DNS.__file__).read_bytes())
+            seen = []
+
+            def verify():
+                seen.append(path.read_text())
+                if len(seen) == 1:
+                    raise RuntimeError("probe failed")
+
+            with patch.object(DNS, "WORK", root), patch.object(DNS, "INSTALLED", helper), \
+                    patch.object(DNS.apps, "run") as run, \
+                    patch.object(DNS, "verify", side_effect=verify):
+                (root / "compose.json").write_text(json.dumps(DNS.compose_config("image")))
+                with self.assertRaisesRegex(RuntimeError, "probe failed"):
+                    DNS.disable_genealogy("image")
+            self.assertEqual(seen, [DNS.corefile(), DNS.corefile(True)])
+            self.assertEqual(path.read_text(), DNS.corefile(True))
+            self.assertEqual(len([c for c in run.call_args_list if "--force-recreate" in c.args]), 2)
 
 
 if __name__ == "__main__":

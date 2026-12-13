@@ -258,6 +258,20 @@ def replace_corefile(text):
         temporary.unlink(missing_ok=True)
 
 
+def verify_genealogy_endpoints():
+    for domain, address, port in (
+            (GENEALOGY_DOMAIN, IPV4, 443),
+            (GENEALOGY_MIRROR, "192.168.178.70", 8443)):
+        status = apps.capture(
+            "curl", "--noproxy", "*", "--silent", "--show-error",
+            "--output", "/dev/null", "--write-out", "%{http_code}",
+            "--connect-timeout", "5", "--max-time", "15",
+            "--resolve", f"{domain}:{port}:{address}",
+            f"https://{domain}:{port}/wordpress/wp-login.php")
+        if status not in ("200", "301", "302", "401"):
+            raise RuntimeError(f"Genealogy endpoint {domain} returned HTTP {status}")
+
+
 def enable_genealogy(image):
     if INSTALLED.is_symlink() or not INSTALLED.is_file() \
             or INSTALLED.read_bytes() != Path(__file__).read_bytes():
@@ -267,12 +281,7 @@ def enable_genealogy(image):
     if configured_genealogy():
         verify()
         return
-    for domain, address, port in (
-            (GENEALOGY_DOMAIN, IPV4, 443),
-            (GENEALOGY_MIRROR, "192.168.178.70", 8443)):
-        apps.run("curl", "--noproxy", "*", "--fail", "--silent", "--show-error",
-                 "--max-time", "15", "--resolve", f"{domain}:{port}:{address}",
-                 f"https://{domain}:{port}/wordpress/wp-login.php", stdout=subprocess.DEVNULL)
+    verify_genealogy_endpoints()
     previous = corefile()
     try:
         replace_corefile(corefile(genealogy=True))
@@ -286,11 +295,34 @@ def enable_genealogy(image):
         raise
 
 
+def disable_genealogy(image):
+    if INSTALLED.is_symlink() or not INSTALLED.is_file() \
+            or INSTALLED.read_bytes() != Path(__file__).read_bytes():
+        raise RuntimeError("Install this DNS helper into the managed production controller before changing DNS")
+    if json.loads((WORK / "compose.json").read_text()) != compose_config(image):
+        raise RuntimeError("Unexpected running DNS configuration")
+    if not configured_genealogy():
+        verify()
+        return
+    previous = corefile(genealogy=True)
+    try:
+        replace_corefile(corefile())
+        apps.run(*COMPOSE, "up", "-d", "--pull", "never", "--force-recreate", "dns")
+        verify()
+    except BaseException:
+        print("ERROR: DNS migration failed; restoring Genealogy DNS override.", flush=True)
+        replace_corefile(previous)
+        apps.run(*COMPOSE, "up", "-d", "--pull", "never", "--force-recreate", "dns")
+        verify()
+        raise
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--start-isolated", action="store_true")
     action.add_argument("--enable-genealogie", action="store_true")
+    action.add_argument("--disable-genealogie", action="store_true")
     args = parser.parse_args()
     os.umask(0o077)
     if os.getuid() != 0 or socket.gethostname().split(".")[0].lower() != "beelink":
@@ -318,6 +350,9 @@ def main():
             if args.enable_genealogie:
                 enable_genealogy(image)
                 return
+            if args.disable_genealogie:
+                disable_genealogy(image)
+                return
             prepare(image)
             try:
                 verify()
@@ -325,7 +360,7 @@ def main():
                 print("ERROR: DNS checks failed; stopping DNS service.", flush=True)
                 apps.run(*COMPOSE, "stop")
                 raise
-    if args.enable_genealogie:
+    if args.enable_genealogie or args.disable_genealogie:
         def interrupted(signum, frame):
             raise SystemExit("DNS migration interrupted: " + str(signum))
 
