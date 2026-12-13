@@ -43,6 +43,13 @@ class IntranetStatusTest(unittest.TestCase):
             self.assertTrue(STATUS.probe(check)["ok"])
         self.assertIn("--insecure", run.call_args.args[0])
 
+    def test_genealogy_auth_challenge_is_reachable(self):
+        check = STATUS.GENEALOGY_PRIMARY_CHECKS[0]
+        with patch.object(STATUS.subprocess, "run",
+                          return_value=subprocess.CompletedProcess([], 0, stdout="401")) as run:
+            self.assertTrue(STATUS.probe(check)["ok"])
+        self.assertNotIn("--insecure", run.call_args.args[0])
+
     def test_unreachable_and_timeout_are_not_success(self):
         with patch.object(STATUS.subprocess, "run",
                           return_value=subprocess.CompletedProcess([], 7, stdout="000")):
@@ -51,6 +58,7 @@ class IntranetStatusTest(unittest.TestCase):
             self.assertEqual(STATUS.probe(STATUS.CHECKS[0])["detail"], "Zeitüberschreitung")
 
     def test_collection_writes_full_timestamped_json(self):
+        all_checks = STATUS.CHECKS + STATUS.GENEALOGY_CHECKS
         with tempfile.TemporaryDirectory() as temporary, \
                 patch.object(STATUS, "DIRECTORY", Path(temporary)), \
                 patch.object(STATUS, "genealogy_primary_monitor_enabled", return_value=False), \
@@ -61,12 +69,12 @@ class IntranetStatusTest(unittest.TestCase):
                     "host": check[0], "name": check[1], "ok": True, "detail": "HTTP 200"}):
             STATUS.collect()
             report = json.loads((Path(temporary) / "status.json").read_text())
-            self.assertEqual(len(report["checks"]), len(STATUS.CHECKS))
+            self.assertEqual(len(report["checks"]), len(all_checks))
             self.assertIn("checked_at", report)
             self.assertTrue(all(check["checked_at"] == check["last_success"]
                                 for check in report["checks"]))
             self.assertEqual([check["url"] for check in report["checks"]],
-                             [check[2] for check in STATUS.CHECKS])
+                             [check[2] for check in all_checks])
             self.assertEqual(mount.call_count, 2)
             self.assertEqual((Path(temporary) / "status.json").stat().st_mode & 0o777, 0o644)
             mirror = json.loads((Path(temporary) / "mirror-status.json").read_text())
@@ -109,6 +117,7 @@ class IntranetStatusTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary, \
                 patch.object(STATUS, "DIRECTORY", Path(temporary)), \
                 patch.object(STATUS, "CHECKS", (check,)), \
+                patch.object(STATUS, "GENEALOGY_CHECKS", ()), \
                 patch.object(STATUS, "genealogy_primary_monitor_enabled", return_value=False), \
                 patch.object(STATUS, "genealogy_mirror_monitor_enabled", return_value=False), \
                 patch.object(STATUS, "check_mount"), \
@@ -133,7 +142,9 @@ class IntranetStatusTest(unittest.TestCase):
     def test_genealogy_monitor_marker_validation(self):
         with tempfile.TemporaryDirectory() as temporary:
             marker = Path(temporary) / "enabled"
-            with patch.object(STATUS, "GENEALOGY_MARKER", marker):
+            with patch.object(STATUS, "GENEALOGY_MARKER", marker), \
+                    patch.object(STATUS, "GENEALOGY_PRIMARY_MARKER", Path(temporary) / "primary"), \
+                    patch.object(STATUS, "GENEALOGY_MIRROR_MARKER", Path(temporary) / "mirror"):
                 self.assertFalse(STATUS.genealogy_monitor_enabled())
                 marker.symlink_to("missing")
                 with self.assertRaisesRegex(RuntimeError, "root-owned regular"):
@@ -171,7 +182,7 @@ class IntranetStatusTest(unittest.TestCase):
             result = STATUS.timed_probe(STATUS.GENEALOGY_MIRROR_CHECKS[0])
         self.assertFalse(result["ok"])
 
-    def test_collection_adds_genealogy_checks_only_after_activation(self):
+    def test_collection_always_lists_genealogy_and_protects_activated_primary(self):
         with tempfile.TemporaryDirectory() as temporary, \
                 patch.object(STATUS, "DIRECTORY", Path(temporary)), \
                 patch.object(STATUS, "check_mount"), \
@@ -179,15 +190,18 @@ class IntranetStatusTest(unittest.TestCase):
                 patch.object(STATUS, "genealogy_primary_monitor_enabled", return_value=True), \
                 patch.object(STATUS, "genealogy_mirror_monitor_enabled", return_value=False), \
                 patch.object(STATUS, "probe", side_effect=lambda check: {
-                    "host": check[0], "name": check[1], "ok": True, "detail": "HTTP 200"}), \
+                    "host": check[0], "name": check[1], "ok": True, "detail": "HTTP 200"}) as probe, \
                 patch.object(STATUS, "protected_genealogy_probe", side_effect=lambda check: {
-                    "host": check[0], "name": check[1], "ok": True, "detail": "protected"}):
+                    "host": check[0], "name": check[1], "ok": True, "detail": "protected"}) as protected:
             STATUS.collect()
             report = json.loads((Path(temporary) / "status.json").read_text())
             checks = [check for check in report["checks"] if check["name"] == "Genealogie Entwicklung"]
-            self.assertEqual({check["host"] for check in checks}, {"beelink"})
+            self.assertEqual({check["host"] for check in checks}, {"beelink", "mac2016"})
+            protected.assert_called_once_with(STATUS.GENEALOGY_PRIMARY_CHECKS[0])
+            self.assertIn(STATUS.GENEALOGY_MIRROR_CHECKS[0],
+                          [call.args[0] for call in probe.call_args_list])
 
-    def test_collection_can_monitor_only_the_genealogy_mirror(self):
+    def test_collection_always_lists_genealogy_and_protects_activated_mirror(self):
         with tempfile.TemporaryDirectory() as temporary, \
                 patch.object(STATUS, "DIRECTORY", Path(temporary)), \
                 patch.object(STATUS, "check_mount"), \
@@ -195,13 +209,16 @@ class IntranetStatusTest(unittest.TestCase):
                 patch.object(STATUS, "genealogy_primary_monitor_enabled", return_value=False), \
                 patch.object(STATUS, "genealogy_mirror_monitor_enabled", return_value=True), \
                 patch.object(STATUS, "probe", side_effect=lambda check: {
-                    "host": check[0], "name": check[1], "ok": True, "detail": "HTTP 200"}), \
+                    "host": check[0], "name": check[1], "ok": True, "detail": "HTTP 200"}) as probe, \
                 patch.object(STATUS, "protected_genealogy_probe", side_effect=lambda check: {
-                    "host": check[0], "name": check[1], "ok": True, "detail": "protected"}):
+                    "host": check[0], "name": check[1], "ok": True, "detail": "protected"}) as protected:
             STATUS.collect()
             report = json.loads((Path(temporary) / "status.json").read_text())
             checks = [check for check in report["checks"] if check["name"] == "Genealogie Entwicklung"]
-            self.assertEqual({check["host"] for check in checks}, {"mac2016"})
+            self.assertEqual({check["host"] for check in checks}, {"beelink", "mac2016"})
+            protected.assert_called_once_with(STATUS.GENEALOGY_MIRROR_CHECKS[0])
+            self.assertIn(STATUS.GENEALOGY_PRIMARY_CHECKS[0],
+                          [call.args[0] for call in probe.call_args_list])
 
     def test_invalid_marker_reports_failure_without_losing_existing_checks(self):
         with tempfile.TemporaryDirectory() as temporary, \
@@ -214,7 +231,7 @@ class IntranetStatusTest(unittest.TestCase):
                     "host": check[0], "name": check[1], "ok": True, "detail": "HTTP 200"}):
             STATUS.collect()
             checks = json.loads((Path(temporary) / "status.json").read_text())["checks"]
-            self.assertEqual(len(checks), len(STATUS.CHECKS) + 1)
+            self.assertEqual(len(checks), len(STATUS.CHECKS) + len(STATUS.GENEALOGY_CHECKS) + 1)
             self.assertEqual(checks[-1]["detail"], "unsafe marker")
             self.assertFalse(checks[-1]["ok"])
 
@@ -293,6 +310,10 @@ class IntranetStatusTest(unittest.TestCase):
                 STATUS.install()
                 self.assertEqual((directory / "status.html").read_text(),
                                  (STATUS.ROOT / "beelink-intranet-status.html").read_text())
+                installed_probe = root / "libexec" / "genealogie-auth-probe.py"
+                self.assertEqual(installed_probe.read_bytes(),
+                                 (STATUS.ROOT / "genealogie-auth-probe.py").read_bytes())
+                self.assertEqual(installed_probe.stat().st_mode & 0o777, 0o700)
                 self.assertEqual((units / "beelink-intranet-status.timer").read_text(), STATUS.TIMER)
                 collect.assert_called_once()
                 commands = [call.args for call in run.call_args_list]

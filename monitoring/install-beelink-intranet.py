@@ -284,6 +284,7 @@ def update_page(directory, config):
         "2f5b202d3fb01f9e55a780ae93a12ebd15da74da490528c11e8e55fdba3a381c",
         "c08a7efafe62503ace51553061dbddd7743adab63390eb1f7c45e025e8ba7601",
         "2f869d04c484350a88f17586a326bf157a819e133992cfdf57651938f298296a",
+        "3cb9303b49101eb1f411f535d9cf1c871c99ae94c1a16bcc82b6c8f2a58a0e8e",
     }
     if previous not in (LEGACY_HTML, HTML) and previous_digest not in known_digests:
         raise RuntimeError("Intranet page differs; inspect before updating")

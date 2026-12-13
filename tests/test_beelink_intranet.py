@@ -78,6 +78,27 @@ class IntranetTest(unittest.TestCase):
                 PAGE.update_page(directory, config)
                 self.assertEqual(verify.call_count, 2)
 
+    def test_update_accepts_previous_genealogy_setup_notes(self):
+        previous = PAGE.HTML.replace(
+            '<span class="comment">Getrennte Entwicklungsinstanz</span>',
+            '<span class="comment">Getrennte Entwicklungsinstanz; Einrichtung läuft</span>'
+        ).replace(
+            '<span class="comment">Spiegel; Änderungen werden überschrieben</span>',
+            '<span class="comment">Spiegel; Einrichtung läuft</span>'
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            directory = root / "intranet"
+            directory.mkdir()
+            page = directory / "index.html"
+            page.write_text(previous)
+            config = root / "zz-intranet.conf"
+            config.write_text(PAGE.CONFIG)
+            with patch.object(PAGE, "verify_page") as verify:
+                PAGE.update_page(directory, config)
+            self.assertEqual(page.read_text(encoding="utf-8"), PAGE.HTML)
+            verify.assert_called_once_with(PAGE.HTML)
+
     def test_update_rolls_back_on_verification_failure(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

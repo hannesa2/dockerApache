@@ -93,10 +93,10 @@ CHECKS = (
     ("mac2016", "Nextcloud", f"http://{MAC}:8082/status.php", MAC, (200,), False),
 )
 GENEALOGY_PRIMARY_CHECKS = (
-    ("beelink", "Genealogie Entwicklung", "https://genealogie.mxtracks.info/wordpress/", BEELINK, (200, 301, 302), False),
+    ("beelink", "Genealogie Entwicklung", "https://genealogie.mxtracks.info/wordpress/", BEELINK, (200, 301, 302, 401), False),
 )
 GENEALOGY_MIRROR_CHECKS = (
-    ("mac2016", "Genealogie Entwicklung", "https://genealogie16.mxtracks.info:8443/wordpress/", MAC, (200, 301, 302), False),
+    ("mac2016", "Genealogie Entwicklung", "https://genealogie16.mxtracks.info:8443/wordpress/", MAC, (200, 301, 302, 401), False),
 )
 GENEALOGY_CHECKS = GENEALOGY_PRIMARY_CHECKS + GENEALOGY_MIRROR_CHECKS
 
@@ -253,8 +253,8 @@ def previous_successes(path):
     return successes
 
 
-def timed_probe(check):
-    result = protected_genealogy_probe(check) if check in GENEALOGY_CHECKS else probe(check)
+def timed_probe(check, protected=True):
+    result = protected_genealogy_probe(check) if check in GENEALOGY_CHECKS and protected else probe(check)
     result["url"] = check[2]
     result["checked_at"] = timestamp()
     return result
@@ -330,17 +330,20 @@ def collect():
         primary_enabled = genealogy_primary_monitor_enabled()
         mirror_enabled = genealogy_mirror_monitor_enabled()
     except (OSError, RuntimeError) as error:
-        active_checks = CHECKS
+        primary_enabled = False
+        mirror_enabled = False
         marker_error = str(error)
     else:
-        active_checks = CHECKS
-        if primary_enabled:
-            active_checks += GENEALOGY_PRIMARY_CHECKS
-        if mirror_enabled:
-            active_checks += GENEALOGY_MIRROR_CHECKS
         marker_error = None
+    active_checks = CHECKS + GENEALOGY_CHECKS
+    protected_checks = set()
+    if primary_enabled:
+        protected_checks.update(GENEALOGY_PRIMARY_CHECKS)
+    if mirror_enabled:
+        protected_checks.update(GENEALOGY_MIRROR_CHECKS)
     with ThreadPoolExecutor(max_workers=16) as executor:
-        checks = list(executor.map(timed_probe, active_checks))
+        checks = list(executor.map(
+            lambda check: timed_probe(check, check in protected_checks), active_checks))
     if marker_error:
         checks.append({"host": "beelink", "name": "Genealogie Überwachung",
                        "ok": False, "detail": marker_error,
@@ -396,9 +399,16 @@ def install():
 
 
 def install_files(helper, page, content):
+    probe_source = ROOT / "genealogie-auth-probe.py"
+    probe = LIBEXEC / probe_source.name
+    if probe_source.is_symlink() or not probe_source.is_file() \
+            or probe.is_symlink() or (probe.exists() and not probe.is_file()):
+        raise RuntimeError("Genealogy authentication probe is missing or unsafe")
     if Path(__file__).resolve() != helper.resolve():
         shutil.copyfile(Path(__file__), helper)
     helper.chmod(0o700)
+    shutil.copyfile(probe_source, probe)
+    probe.chmod(0o700)
     for suffix, content_text in (("service", SERVICE), ("timer", TIMER)):
         unit = UNIT_DIR / f"{NAME}.{suffix}"
         atomic_write(unit, content_text)
