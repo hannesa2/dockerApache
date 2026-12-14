@@ -207,6 +207,20 @@ class BeelinkJobsTest(unittest.TestCase):
         remote.assert_called_once_with(
             "/usr/bin/python3 /Users/hannes/bin/sync-genealogie-mirror.py")
 
+    def test_gitlab_backup_checks_standby_before_creating_pending_backup(self):
+        with tempfile.TemporaryDirectory() as temporary, \
+                patch.object(JOBS, "STATE", Path(temporary)), \
+                patch.object(JOBS, "capture", return_value="19.6.2"), \
+                patch.object(JOBS, "remote",
+                             side_effect=subprocess.CalledProcessError(1, "ssh")) as remote, \
+                patch.object(JOBS, "run") as run:
+            with self.assertRaises(subprocess.CalledProcessError):
+                JOBS.gitlab()
+            remote.assert_called_once()
+            self.assertIn("container gitlab16 is not running", remote.call_args.args[0])
+            self.assertFalse((Path(temporary) / "gitlab-pending-id").exists())
+            run.assert_not_called()
+
     def test_genealogy_primary_checks_verified_tls_and_reports_failures(self):
         with patch.object(JOBS, "genealogy_primary_monitor_enabled", return_value=True), \
                 patch.object(JOBS, "genealogy_protected_check",

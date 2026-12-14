@@ -368,6 +368,22 @@ def gitlab():
     import re
     if not re.fullmatch(r"\d+\.\d+\.\d+", version):
         raise RuntimeError("Unexpected GitLab version")
+    expected_image = shlex.quote("gitlab/gitlab-ce:" + version + "-ce.0")
+    expected_version = shlex.quote(version)
+    remote(
+        'mirror_running="$(docker inspect --format \'{{.State.Running}}\' gitlab16)"\n'
+        'if [ "$mirror_running" != true ]; then\n'
+        '  echo "GitLab standby container gitlab16 is not running" >&2\n'
+        "  exit 1\n"
+        "fi\n"
+        'mirror_version="$(docker exec gitlab16 cat '
+        '/opt/gitlab/embedded/service/gitlab-rails/VERSION)"\n'
+        'mirror_image="$(docker inspect --format \'{{.Config.Image}}\' gitlab16)"\n'
+        f'if [ "$mirror_version" != {expected_version} ] || '
+        f'[ "$mirror_image" != {expected_image} ]; then\n'
+        '  echo "GitLab standby must match production version and pinned CE image" >&2\n'
+        "  exit 1\n"
+        "fi\n")
     backup_id = pending.read_text().strip() if pending.exists() else (
         "git16dr_" + dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "_" + version)
     if not re.fullmatch(r"git16dr_\d{8}T\d{6}Z_" + re.escape(version), backup_id):
