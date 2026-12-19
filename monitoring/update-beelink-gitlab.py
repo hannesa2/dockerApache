@@ -42,6 +42,23 @@ def log(message):
         LOG.flush()
 
 
+def notify(jobs, success, started, error=None):
+    result = "SUCCESS" if success else "FAILED"
+    duration = jobs.format_duration(time.monotonic() - started)
+    subject = f"[beelink] {result}: GitLab update [{duration}]"
+    body = (f"Host: {socket.gethostname()}\n"
+            f"Result: {result}\n"
+            f"Finished: {datetime.now().astimezone().isoformat()}\n"
+            f"Duration: {duration}\n"
+            f"Command: {shlex.join(sys.argv)}\n"
+            f"Details: {error or 'GitLab, Runner and mac2016 standby update completed.'}\n")
+    try:
+        jobs.send_status_mail(subject, body)
+        log("Status email submitted to hannes.software@gmx.at: " + result)
+    except Exception as mail_error:
+        log("ERROR: Status email could not be submitted: " + str(mail_error))
+
+
 def command(*args, timeout=3600, input=None, stdout=None):
     if AWAKE_GUARD is not None:
         AWAKE_GUARD.check()
@@ -667,16 +684,22 @@ def main():
     with Path("/run/lock/beelink-staging-control.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.apply:
-            if os.getuid() != 0 or socket.gethostname().split(".")[0].lower() != "beelink":
-                raise RuntimeError("Run as root directly on beelink")
-            with KeepAwake(jobs) as guard:
-                AWAKE_GUARD = guard
-                try:
-                    current = preflight(jobs, args)
-                    log("GitLab + Runner + mac2016: " + " -> ".join([current, *args.versions]))
-                    update(jobs, args, current)
-                finally:
-                    AWAKE_GUARD = None
+            started = time.monotonic()
+            try:
+                if os.getuid() != 0 or socket.gethostname().split(".")[0].lower() != "beelink":
+                    raise RuntimeError("Run as root directly on beelink")
+                with KeepAwake(jobs) as guard:
+                    AWAKE_GUARD = guard
+                    try:
+                        current = preflight(jobs, args)
+                        log("GitLab + Runner + mac2016: " + " -> ".join([current, *args.versions]))
+                        update(jobs, args, current)
+                    finally:
+                        AWAKE_GUARD = None
+            except BaseException as error:
+                notify(jobs, False, started, str(error))
+                raise
+            notify(jobs, True, started)
         else:
             current = preflight(jobs, args)
             log("GitLab + Runner + mac2016: " + " -> ".join([current, *args.versions]))
