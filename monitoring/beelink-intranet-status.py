@@ -28,6 +28,7 @@ PREVIOUS_PAGE_SHA256 = {
     "b68c6f3c7c6b3e8fc41414af6a3322bf73adcd014f98508a6cd406d6303cc46c",
     "2c3198d2b4f856713f8897cc8571c4fe1e799c39768872b91c64349807d502e3",
     "00afb6e4cdd1ed85ffe0d0fab724f0b8405691ef9672c1d12c955e0351556cc8",
+    "eb5b88036aedf62a6c12784e92e947e06ca94fa3b3331c6f04a053877cf0da99",
 }
 MAC = "192.168.178.70"
 BEELINK = "192.168.178.142"
@@ -198,7 +199,7 @@ def timestamp():
 def mirror_report(checked_at):
     jobs = []
     for job, name in MIRROR_JOBS:
-        entry = {"name": name, "result": "UNKNOWN", "finished": None}
+        entry = {"name": name, "result": "UNKNOWN", "finished": None, "last_success": None}
         try:
             path = JOB_STATE / (job + ".json")
             if path.is_symlink():
@@ -211,7 +212,15 @@ def mirror_report(checked_at):
             finished = dt.datetime.fromisoformat(report["finished"])
             if finished.tzinfo is None or finished.utcoffset() is None:
                 raise ValueError("timestamp has no timezone")
-            entry.update(result=report["result"], finished=report["finished"])
+            last_success = report.get("last_success")
+            if last_success is None and report["result"] == "SUCCESS":
+                last_success = report["finished"]
+            if last_success is not None:
+                parsed_success = dt.datetime.fromisoformat(last_success)
+                if parsed_success.tzinfo is None or parsed_success.utcoffset() is None:
+                    raise ValueError("success timestamp has no timezone")
+            entry.update(result=report["result"], finished=report["finished"],
+                         last_success=last_success)
         except (OSError, ValueError, TypeError, KeyError) as error:
             print(f"Mirror job status unavailable for {job}: {error}", flush=True)
         jobs.append(entry)

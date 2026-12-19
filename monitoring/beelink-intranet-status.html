@@ -68,7 +68,7 @@
   <div class="table-wrap">
     <table>
       <thead><tr><th scope="col">System</th><th scope="col">Dienst</th><th scope="col">Status</th>
-        <th scope="col">Zuletzt erfolgreich</th></tr></thead>
+        <th scope="col">Zuletzt erfolgreich</th><th scope="col">Letzter erfolgreicher Sync</th></tr></thead>
       <tbody id="results"></tbody>
     </table>
   </div>
@@ -80,6 +80,15 @@
   const diskChart = document.getElementById("disk-chart");
   const diskResults = document.getElementById("disk-results");
   const diskDetail = document.getElementById("disk-detail");
+  const mirrorJobByService = {
+    "WordPress www": "WordPress",
+    "WordPress dev": "WordPress",
+    "Matomo": "Matomo",
+    "ownCloud": "ownCloud",
+    "MXServer REST": "MXServer",
+    "GlassFish MXServer": "MXServer",
+    "GitLab": "GitLab Standby-Backup"
+  };
   function formatTime(value) {
     const time = value ? Date.parse(value) : NaN;
     return Number.isFinite(time) ? new Date(time).toLocaleString("de-DE") : "Unbekannt";
@@ -186,11 +195,25 @@
   }
   async function refresh() {
     try {
-      const response = await fetch("/status.json", {cache: "no-store"});
+      const [response, mirrorResponse] = await Promise.all([
+        fetch("/status.json", {cache: "no-store"}),
+        fetch("/mirror-status.json", {cache: "no-store"})
+      ]);
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const data = await response.json();
       const checked = Date.parse(data.checked_at);
       if (!Number.isFinite(checked) || !Array.isArray(data.checks)) throw new Error("Ungültige Statusdaten");
+      let mirror = null;
+      if (mirrorResponse.ok) {
+        const mirrorData = await mirrorResponse.json();
+        const mirrorChecked = Date.parse(mirrorData.checked_at);
+        if (Number.isFinite(mirrorChecked) && Array.isArray(mirrorData.jobs)) {
+          mirror = {
+            jobs: new Map(mirrorData.jobs.map(job => [job.name, job])),
+            stale: Date.now() - mirrorChecked > 90000 || Date.now() - mirrorChecked < -30000
+          };
+        }
+      }
       const age = Date.now() - checked;
       const stale = age > 90000 || age < -30000;
       summary.className = stale ? "unknown" : "ok";
@@ -214,6 +237,19 @@
         state.className = stale ? "unknown" : check.ok ? "ok" : "error";
         state.textContent = stale ? "Veraltet" : check.ok ? `Erreichbar (${check.detail})` : `Nicht erreichbar (${check.detail})`;
         row.insertCell().textContent = formatTime(check.last_success);
+        const sync = row.insertCell();
+        const jobName = check.host === "beelink" ? mirrorJobByService[check.name] : undefined;
+        const job = jobName && mirror ? mirror.jobs.get(jobName) : undefined;
+        const lastSuccess = Date.parse(job?.last_success);
+        const old = !Number.isFinite(lastSuccess) || Date.now() - lastSuccess > 30 * 3600000
+          || Date.now() - lastSuccess < -30000;
+        if (!jobName || !mirror || mirror.stale || !Number.isFinite(lastSuccess)) {
+          sync.className = "unknown";
+          sync.textContent = "Unbekannt";
+        } else {
+          sync.className = old ? "unknown" : "ok";
+          sync.textContent = formatTime(job.last_success) + (old ? " (veraltet)" : "");
+        }
       }
     } catch (error) {
       summary.className = "error";

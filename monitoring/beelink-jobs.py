@@ -543,8 +543,11 @@ def notified_run(job):
         except Exception as failure:
             error = str(failure)
         finished = dt.datetime.now().astimezone().isoformat()
+        last_success = (finished if success else
+                        previous.get("last_success") or
+                        (previous.get("finished") if previous.get("result") == "SUCCESS" else None))
         report = dict(job=job, result="SUCCESS" if success else "FAILED",
-                      started=started, finished=finished, error=error)
+                      started=started, finished=finished, last_success=last_success, error=error)
         output.seek(0)
         text = output.read()
         temporary = status_path.with_suffix(".json.tmp")

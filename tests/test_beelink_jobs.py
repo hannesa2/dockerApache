@@ -287,6 +287,9 @@ class BeelinkJobsTest(unittest.TestCase):
 
     def test_job_failure_is_recorded_and_mailed(self):
         with tempfile.TemporaryDirectory() as temporary:
+            previous = {"result": "SUCCESS", "finished": "2026-12-18T03:05:00+01:00",
+                        "last_success": "2026-12-18T03:05:00+01:00"}
+            (Path(temporary) / "owncloud.json").write_text(json.dumps(previous))
             with patch.object(JOBS, "STATE", Path(temporary)), \
                     patch.object(JOBS.subprocess, "Popen",
                                  return_value=self.job_process(1)), \
@@ -295,6 +298,7 @@ class BeelinkJobsTest(unittest.TestCase):
                     JOBS.notified_run("owncloud")
             report = json.loads((Path(temporary) / "owncloud.json").read_text())
             self.assertEqual(report["result"], "FAILED")
+            self.assertEqual(report["last_success"], previous["last_success"])
             self.assertEqual(mail.call_args.args[-1], "hannes.software@gmx.at")
             self.assertIn("FAILED", mail.call_args.args[2])
 
