@@ -93,6 +93,17 @@
     const time = value ? Date.parse(value) : NaN;
     return Number.isFinite(time) ? new Date(time).toLocaleString("de-DE") : "Unbekannt";
   }
+  function formatDuration(seconds) {
+    if (!Number.isFinite(seconds) || seconds < 0) return "Dauer unbekannt";
+    seconds = Math.round(seconds);
+    const minutes = Math.floor(seconds / 60);
+    const remaining = seconds % 60;
+    if (minutes >= 60) {
+      const hours = Math.floor(minutes / 60);
+      return `${hours}h ${String(minutes % 60).padStart(2, "0")}m`;
+    }
+    return minutes ? `${minutes}m ${String(remaining).padStart(2, "0")}s` : `${remaining}s`;
+  }
   function chartElement(name, attributes, text) {
     const element = document.createElementNS("http://www.w3.org/2000/svg", name);
     for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value);
@@ -248,7 +259,8 @@
           sync.textContent = "Unbekannt";
         } else {
           sync.className = old ? "unknown" : "ok";
-          sync.textContent = formatTime(job.last_success) + (old ? " (veraltet)" : "");
+          sync.textContent = `${formatTime(job.last_success)} [${formatDuration(job.last_success_duration_seconds)}]`
+            + (old ? " (veraltet)" : "");
         }
       }
     } catch (error) {

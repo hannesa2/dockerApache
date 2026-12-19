@@ -199,7 +199,8 @@ def timestamp():
 def mirror_report(checked_at):
     jobs = []
     for job, name in MIRROR_JOBS:
-        entry = {"name": name, "result": "UNKNOWN", "finished": None, "last_success": None}
+        entry = {"name": name, "result": "UNKNOWN", "finished": None, "last_success": None,
+                 "last_success_duration_seconds": None}
         try:
             path = JOB_STATE / (job + ".json")
             if path.is_symlink():
@@ -219,8 +220,19 @@ def mirror_report(checked_at):
                 parsed_success = dt.datetime.fromisoformat(last_success)
                 if parsed_success.tzinfo is None or parsed_success.utcoffset() is None:
                     raise ValueError("success timestamp has no timezone")
+            duration = report.get("last_success_duration_seconds")
+            if duration is None and report["result"] == "SUCCESS":
+                duration = report.get("duration_seconds")
+            if duration is None and report["result"] == "SUCCESS" and report.get("started") is not None:
+                started = dt.datetime.fromisoformat(report["started"])
+                if started.tzinfo is None or started.utcoffset() is None:
+                    raise ValueError("start timestamp has no timezone")
+                duration = max(0, round((finished - started).total_seconds()))
+            if duration is not None and (not isinstance(duration, (int, float)) or duration < 0):
+                raise ValueError("invalid success duration")
             entry.update(result=report["result"], finished=report["finished"],
-                         last_success=last_success)
+                         last_success=last_success,
+                         last_success_duration_seconds=duration)
         except (OSError, ValueError, TypeError, KeyError) as error:
             print(f"Mirror job status unavailable for {job}: {error}", flush=True)
         jobs.append(entry)

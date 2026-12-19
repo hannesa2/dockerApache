@@ -90,6 +90,7 @@ class IntranetStatusTest(unittest.TestCase):
                 "job": "apache", "result": "FAILED",
                 "finished": "2026-12-07T03:05:18+01:00",
                 "last_success": "2026-12-06T03:05:18+01:00",
+                "last_success_duration_seconds": 125,
                 "error": "private details"}))
             (root / "gitlab.json").write_text(json.dumps({
                 "job": "gitlab", "result": "SUCCESS",
@@ -104,6 +105,7 @@ class IntranetStatusTest(unittest.TestCase):
                              ["FAILED", "SUCCESS", "UNKNOWN", "UNKNOWN", "UNKNOWN"])
             self.assertEqual(report["jobs"][0]["finished"], "2026-12-07T03:05:18+01:00")
             self.assertEqual(report["jobs"][0]["last_success"], "2026-12-06T03:05:18+01:00")
+            self.assertEqual(report["jobs"][0]["last_success_duration_seconds"], 125)
             self.assertNotIn("private details", json.dumps(report))
             self.assertIn("Mirror job status unavailable for owncloud", output.getvalue())
 

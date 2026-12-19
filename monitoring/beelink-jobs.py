@@ -519,6 +519,17 @@ def execute(job):
         print("beelink and mac2016 services, TLS and job freshness checked.", flush=True)
 
 
+def format_duration(seconds):
+    seconds = max(0, int(round(float(seconds))))
+    minutes, seconds = divmod(seconds, 60)
+    hours, minutes = divmod(minutes, 60)
+    if hours:
+        return f"{hours}h {minutes:02d}m"
+    if minutes:
+        return f"{minutes}m {seconds:02d}s"
+    return f"{seconds}s"
+
+
 def notified_run(job):
     STATE.mkdir(mode=0o755, parents=True, exist_ok=True)
     STATE.chmod(0o755)
@@ -543,11 +554,19 @@ def notified_run(job):
         except Exception as failure:
             error = str(failure)
         finished = dt.datetime.now().astimezone().isoformat()
+        duration_seconds = max(0, round(
+            (dt.datetime.fromisoformat(finished) - dt.datetime.fromisoformat(started)).total_seconds()))
         last_success = (finished if success else
                         previous.get("last_success") or
                         (previous.get("finished") if previous.get("result") == "SUCCESS" else None))
+        last_success_duration_seconds = (duration_seconds if success else
+                                         previous.get("last_success_duration_seconds") or
+                                         (previous.get("duration_seconds")
+                                          if previous.get("result") == "SUCCESS" else None))
         report = dict(job=job, result="SUCCESS" if success else "FAILED",
-                      started=started, finished=finished, last_success=last_success, error=error)
+                      started=started, finished=finished, duration_seconds=duration_seconds,
+                      last_success=last_success,
+                      last_success_duration_seconds=last_success_duration_seconds, error=error)
         output.seek(0)
         text = output.read()
         temporary = status_path.with_suffix(".json.tmp")
@@ -561,8 +580,10 @@ def notified_run(job):
         ) or (job == "monitor" and previous.get("result") != report["result"])
         if should_notify:
             subject = f"[beelink] {report['result']}: {JOBS[job][1]}"
+            if success:
+                subject += f" [{format_duration(duration_seconds)}]"
             if job == "gitlab-update-check" and success and update_recommended:
-                subject = "[beelink] Update recommended: GitLab"
+                subject = f"[beelink] Update recommended: GitLab [{format_duration(duration_seconds)}]"
             send_status_mail(
                 subject,
                 json.dumps(report, indent=2) + "\n\n" + text[-20000:],

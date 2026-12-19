@@ -313,6 +313,9 @@ class BeelinkJobsTest(unittest.TestCase):
                 self.assertEqual(mail.call_count, 2)
             report = json.loads((Path(temporary) / "postgresql.json").read_text())
             self.assertEqual(report["result"], "SUCCESS")
+            self.assertEqual(report["last_success_duration_seconds"], report["duration_seconds"])
+            self.assertRegex(mail.call_args.args[2],
+                             r"^\[beelink\] SUCCESS: PostgreSQL backups \[\d+s\]$")
             self.assertEqual((Path(temporary) / "postgresql.json").stat().st_mode & 0o777, 0o644)
             self.assertEqual(Path(temporary).stat().st_mode & 0o777, 0o755)
 
@@ -333,7 +336,8 @@ class BeelinkJobsTest(unittest.TestCase):
                 patch.object(JOBS, "run") as mail:
             JOBS.notified_run("gitlab-update-check")
             mail.assert_called_once()
-            self.assertEqual(mail.call_args.args[2], "[beelink] Update recommended: GitLab")
+            self.assertRegex(mail.call_args.args[2],
+                             r"^\[beelink\] Update recommended: GitLab \[\d+s\]$")
 
     def test_unreadable_status_directory_is_not_reported_as_pending(self):
         with patch.object(JOBS.os, "access", return_value=False), \
