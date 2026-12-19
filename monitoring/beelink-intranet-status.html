@@ -255,12 +255,13 @@
         const old = !Number.isFinite(lastSuccess) || Date.now() - lastSuccess > 30 * 3600000
           || Date.now() - lastSuccess < -30000;
         if (!jobName || !mirror || mirror.stale || !Number.isFinite(lastSuccess)) {
-          sync.className = "unknown";
           sync.textContent = "Unbekannt";
         } else {
-          sync.className = old ? "unknown" : "ok";
-          sync.textContent = `${formatTime(job.last_success)} [${formatDuration(job.last_success_duration_seconds)}]`
-            + (old ? " (veraltet)" : "");
+          const time = document.createElement("span");
+          time.className = "ok";
+          time.textContent = formatTime(job.last_success);
+          sync.append(time, ` [${formatDuration(job.last_success_duration_seconds)}]`
+            + (old ? " (veraltet)" : ""));
         }
       }
     } catch (error) {
