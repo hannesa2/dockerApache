@@ -237,6 +237,18 @@ def mirror_report(checked_at):
         except (OSError, ValueError, TypeError, KeyError) as error:
             print(f"Mirror job status unavailable for {job}: {error}", flush=True)
         jobs.append(entry)
+    genealogy = {"name": "Genealogie Entwicklung", "result": "UNKNOWN",
+                 "finished": None, "last_success": None,
+                 "last_success_duration_seconds": None}
+    try:
+        if genealogy_marker_enabled(JOB_STATE / "genealogie-mirror-enabled"):
+            apache = next(job for job in jobs if job["name"] == "WordPress")
+            genealogy.update(result=apache["result"], finished=apache["finished"],
+                             last_success=apache["last_success"],
+                             last_success_duration_seconds=apache["last_success_duration_seconds"])
+    except (OSError, RuntimeError, StopIteration) as error:
+        print(f"Genealogy mirror status unavailable: {error}", flush=True)
+    jobs.append(genealogy)
     return {"checked_at": checked_at, "jobs": jobs}
 
 

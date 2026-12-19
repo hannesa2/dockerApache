@@ -79,7 +79,7 @@ class IntranetStatusTest(unittest.TestCase):
             self.assertEqual((Path(temporary) / "status.json").stat().st_mode & 0o777, 0o644)
             mirror = json.loads((Path(temporary) / "mirror-status.json").read_text())
             self.assertEqual(mirror["checked_at"], report["checked_at"])
-            self.assertEqual(len(mirror["jobs"]), len(STATUS.MIRROR_JOBS))
+            self.assertEqual(len(mirror["jobs"]), len(STATUS.MIRROR_JOBS) + 1)
 
     def test_mirror_report_reads_results_and_handles_missing_or_invalid_reports(self):
         with tempfile.TemporaryDirectory() as temporary, \
@@ -102,7 +102,7 @@ class IntranetStatusTest(unittest.TestCase):
             (root / "matomo.json").symlink_to(root / "gitlab.json")
             report = STATUS.mirror_report("2026-12-07T05:00:00+01:00")
             self.assertEqual([job["result"] for job in report["jobs"]],
-                             ["FAILED", "SUCCESS", "UNKNOWN", "UNKNOWN", "UNKNOWN"])
+                             ["FAILED", "SUCCESS", "UNKNOWN", "UNKNOWN", "UNKNOWN", "UNKNOWN"])
             self.assertEqual(report["jobs"][0]["finished"], "2026-12-07T03:05:18+01:00")
             self.assertEqual(report["jobs"][0]["last_success"], "2026-12-06T03:05:18+01:00")
             self.assertEqual(report["jobs"][0]["last_success_duration_seconds"], 125)
