@@ -196,12 +196,15 @@ class GitlabUpdateTest(unittest.TestCase):
                         {"services": {"gitlab": {"image": UPDATE.image("19.5.4"),
                          "environment": {"GITLAB_OMNIBUS_CONFIG": "unchanged"}}}},
                         False)), \
+                    patch.object(UPDATE, "mirror_git_status", return_value=""), \
+                    patch.object(UPDATE, "commit_mirror_configuration") as commit, \
                     patch.object(UPDATE, "mirror_dc") as dc, \
                     patch.object(UPDATE, "check_gitlab") as check:
                 UPDATE.mirror_worker("update", "19.5.4", "20261121T080000Z")
             self.assertEqual(compose.read_text(), before.replace("19.5.3", "19.5.4"))
             dc.assert_any_call([compose], "up", "-d", "--no-deps", "--pull", "never", "gitlab")
             check.assert_called_once_with("gitlab16", "19.5.4", wait=True)
+            commit.assert_called_once_with([compose], "19.5.4")
             self.assertTrue(lock.is_dir())
 
     def test_mirror_saves_configuration_without_backing_up_data(self):
@@ -320,6 +323,8 @@ class GitlabUpdateTest(unittest.TestCase):
                     patch.object(UPDATE, "MIRROR_COMPOSE", base), \
                     patch.object(UPDATE, "mirror_files", return_value=[base, override]), \
                     patch.object(UPDATE, "mirror_check"), \
+                    patch.object(UPDATE, "mirror_git_status", return_value=""), \
+                    patch.object(UPDATE, "commit_mirror_configuration") as commit, \
                     patch.object(UPDATE, "command", side_effect=command), \
                     patch.object(UPDATE, "check_gitlab") as check:
                 UPDATE.mirror_worker("update", "19.5.4", "20261121T080000Z")
@@ -329,6 +334,7 @@ class GitlabUpdateTest(unittest.TestCase):
             self.assertEqual(up_calls[0][:6],
                              ("docker", "compose", "-f", base, "-f", override))
             check.assert_called_once_with("gitlab16", "19.5.4", wait=True)
+            commit.assert_called_once_with([base, override], "19.5.4")
 
     def test_dry_run_never_calls_update(self):
         with patch.object(sys, "argv", ["update", "--versions", "19.5.4"]), \

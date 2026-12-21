@@ -375,6 +375,27 @@ def normalize_mirror_override(path):
     temporary.replace(path)
 
 
+def mirror_git_status(files):
+    repo = MIRROR_COMPOSE.parents[1]
+    relative = [str(path.relative_to(repo)) for path in files]
+    command("git", "-C", repo, "var", "GIT_COMMITTER_IDENT")
+    return command("git", "-C", repo, "status", "--porcelain=v1",
+                   "--untracked-files=all", "--", *relative)
+
+
+def commit_mirror_configuration(files, target):
+    repo = MIRROR_COMPOSE.parents[1]
+    relative = [str(path.relative_to(repo)) for path in files]
+    command("git", "-C", repo, "add", "--", *relative)
+    staged = command("git", "-C", repo, "diff", "--cached", "--name-only",
+                     "--", *relative)
+    if not staged:
+        raise RuntimeError("GitLab standby Compose update produced no Git change")
+    command("git", "-C", repo, "commit", "-m",
+            f"Update GitLab standby to {target}\n\n"
+            "Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>")
+
+
 def mirror_check():
     if socket.gethostname().split(".")[0].lower() != "mac2016":
         raise RuntimeError("Standby worker must run on mac2016")
@@ -444,6 +465,9 @@ def mirror_worker(action, target, run_id):
     elif action == "update":
         mirror_check()
         files = mirror_files(json.loads(command("docker", "inspect", "gitlab16"))[0])
+        if mirror_git_status(files):
+            raise RuntimeError("GitLab standby Compose files have uncommitted changes; "
+                               "inspect and commit them before updating")
         config, normalize = mirror_config(files)
         text = MIRROR_COMPOSE.read_text()
         text, count = re.subn(
@@ -470,6 +494,7 @@ def mirror_worker(action, target, run_id):
             raise RuntimeError("Standby Compose image or GitLab configuration changed unexpectedly")
         mirror_dc(files, "up", "-d", "--no-deps", "--pull", "never", "gitlab")
         check_gitlab("gitlab16", target, wait=True)
+        commit_mirror_configuration(files, target)
     else:
         raise RuntimeError("Unknown standby action")
 
