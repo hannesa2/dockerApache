@@ -415,6 +415,17 @@ delivery. Inspect delivery failures with
 unit itself enters the failed state; the periodic health monitors remain needed.
 Installing the alert does not notify retroactively about an existing failure.
 
+To manually rerun all mirror sync jobs after a temporary mac2016 outage, run
+directly on beelink:
+
+```bash
+sudo python3 monitoring/rerun-sync-jobs.py
+```
+
+The script first verifies SSH reachability, temporarily disables the automatic
+mac2016 sleep check, runs Apache, GitLab, ownCloud, MXServer and Matomo
+sequentially, and restores the sleep check even if a job fails.
+
 The intranet at `http://beelink/` links to an endpoint status page for beelink
 and mac2016. Install or reinstall it directly on beelink with:
 
